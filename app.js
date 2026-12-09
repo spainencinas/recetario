@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -15,6 +15,7 @@ const GRAPH = 'https://graph.microsoft.com/v1.0';
 const BASE_URL = new URL('./', location.href).href;
 const MAX_SESSIONS = 4;
 const DEFAULT_MODEL = 'gemini-flash-latest';
+const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
 /* ---------------- Utilidades ---------------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -87,6 +88,7 @@ function normalizeRecipe(r) {
   const out = {
     id: r.id || uid(),
     titulo: (r.titulo || 'Receta sin título').trim(),
+    categoria: (r.categoria || '').trim(),
     descripcion: r.descripcion || '',
     raciones: parseNum(r.raciones) || 4,
     tiempoTotalMin: parseNum(r.tiempoTotalMin) || null,
@@ -164,7 +166,7 @@ function stepIngs(text, recipe) {
 
 /* ---------------- Historial de versiones ---------------- */
 const MAX_VERSIONS = 40;
-const VERSION_FIELDS = ['titulo', 'descripcion', 'raciones', 'tiempoTotalMin', 'etiquetas', 'ingredientes', 'pasos', 'notas', 'fotos', 'fuente'];
+const VERSION_FIELDS = ['titulo', 'categoria', 'descripcion', 'raciones', 'tiempoTotalMin', 'etiquetas', 'ingredientes', 'pasos', 'notas', 'fotos', 'fuente'];
 function versionKey(r) { const o = {}; VERSION_FIELDS.forEach((k) => (o[k] = r[k])); return JSON.stringify(o); }
 function recipeChanged(a, b) { return versionKey(normalizeRecipe(a)) !== versionKey(normalizeRecipe(b)); }
 function snapshotOf(r) {
@@ -178,6 +180,7 @@ function diffRecipes(a, b) {
   a = normalizeRecipe(a); b = normalizeRecipe(b);
   const out = [];
   if (a.titulo !== b.titulo) out.push(['mod', `Nombre: «${a.titulo}» → «${b.titulo}»`]);
+  if (a.categoria !== b.categoria) out.push(['mod', `Categoría: ${a.categoria || '—'} → ${b.categoria || '—'}`]);
   if (a.raciones !== b.raciones) out.push(['mod', `Raciones: ${fmtNum(a.raciones)} → ${fmtNum(b.raciones)}`]);
   if (a.tiempoTotalMin !== b.tiempoTotalMin) out.push(['mod', `Tiempo total: ${fmtDur((a.tiempoTotalMin || 0) * 60) || '—'} → ${fmtDur((b.tiempoTotalMin || 0) * 60) || '—'}`]);
   const A = new Map(a.ingredientes.map((i) => [i.id, i])), B = new Map(b.ingredientes.map((i) => [i.id, i]));
@@ -260,11 +263,12 @@ const DB = {
   open() {
     if (this._db) return Promise.resolve(this._db);
     return new Promise((res, rej) => {
-      const rq = indexedDB.open('recetario', 1);
+      const rq = indexedDB.open('recetario', 2);
       rq.onupgradeneeded = () => {
         const db = rq.result;
         if (!db.objectStoreNames.contains('recetas')) db.createObjectStore('recetas', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('fotos')) db.createObjectStore('fotos');
+        if (!db.objectStoreNames.contains('jobs')) db.createObjectStore('jobs', { keyPath: 'id' });
       };
       rq.onsuccess = () => { this._db = rq.result; res(this._db); };
       rq.onerror = () => rej(rq.error);
@@ -462,16 +466,21 @@ const Folder = {
     return f;
   },
   async createOwn() {
-    let it;
-    try { it = await gjson('/me/drive/root:/Recetario'); }
-    catch (e) {
-      if (e.status !== 404) throw e;
-      it = await gjson('/me/drive/root/children', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'Recetario', folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }),
-      });
-    }
-    const f = { driveId: it.parentReference.driveId, id: it.id, name: it.name, own: true };
+    // Carpeta por defecto: OneDrive / Documentos IA / Recetario (se crean si no existen)
+    const ensure = async (parentPath, name) => {
+      try { return await gjson(`/me/drive/root:${parentPath}/${encodeURIComponent(name)}`); }
+      catch (e) {
+        if (e.status !== 404) throw e;
+        const url = parentPath ? `/me/drive/root:${parentPath}:/children` : '/me/drive/root/children';
+        return gjson(url, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }),
+        });
+      }
+    };
+    await ensure('', 'Documentos IA');
+    const it = await ensure('/' + encodeURIComponent('Documentos IA'), 'Recetario');
+    const f = { driveId: it.parentReference.driveId, id: it.id, name: it.name, own: true, path: 'Documentos IA/Recetario', webUrl: it.webUrl };
     this.set(f);
     return f;
   },
@@ -590,6 +599,7 @@ const Sync = {
           changed = true;
         }
       }
+      await Shared.sync();
       ls.set('last_sync', Date.now());
       this.setState('ok', 'Sincronizado con OneDrive');
       $('#banner').hidden = true;
@@ -621,6 +631,7 @@ Devuelve SOLO un objeto JSON válido (sin texto adicional ni bloques de código)
  "descripcion": "frase corta",
  "raciones": número,
  "tiempoTotalMin": número o null,
+ "categoria": "una de la lista de categorías",
  "etiquetas": ["ej. carne", "horno", "thermomix"],
  "fuente": "url si la hay",
  "ingredientes": [
@@ -640,34 +651,73 @@ Reglas:
 - "thermomix": solo si el paso es en Thermomix o robot de cocina; temperatura como "100°C" o "Varoma", velocidad como "1", "5", "Cuchara" o "Turbo"; "inverso": true si es giro a la izquierda. Si no, null.
 - Separa los reposos, enfriados o marinados en pasos propios con sus segundos.
 - No inventes datos que contradigan la fuente; si falta algo razonable, pon un valor prudente.`;
+function recipePrompt() {
+  const cats = (typeof Shared !== 'undefined' ? Shared.cats() : []).join(', ');
+  return RECIPE_PROMPT + (cats ? `\n- "categoria": elige la que mejor encaje de esta lista: ${cats}.` : '');
+}
 
 const Gemini = {
   key() { return ls.get('gemini_key', ''); },
   model() { return ls.get('gemini_model', '') || DEFAULT_MODEL; },
-  async call(parts, { urlTool = false } = {}) {
+  ctrl: null,
+  cancel() { try { this.ctrl?.abort(); } catch {} },
+  async call(parts, opts = {}) {
+    const custom = ls.get('gemini_model', '');
+    const chain = custom ? [custom] : [ls.get('gemini_ok_model', '') || DEFAULT_MODEL, ...FALLBACK_MODELS].filter((m, i, a) => m && a.indexOf(m) === i);
+    let last;
+    for (const m of chain) {
+      try { const res = await this.callModel(m, parts, opts); if (!custom) ls.set('gemini_ok_model', m); return res; }
+      catch (e) { last = e; if (e.cancelled || !(e.timeout || e.notFound || e.overloaded)) throw e; }
+    }
+    throw last;
+  },
+  async callModel(model, parts, { tool = null, timeout = 45000 } = {}) {
     const key = this.key();
     if (!key) throw new Error('Falta la clave de Gemini. Ponla en Ajustes.');
     const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2 } };
-    if (urlTool) body.tools = [{ url_context: {} }];
+    if (tool === 'url') body.tools = [{ url_context: {} }];
+    else if (tool === 'search') body.tools = [{ google_search: {} }];
     else body.generationConfig.responseMimeType = 'application/json';
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model())}:generateContent`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
-    });
-    const j = await r.json().catch(() => ({}));
+    const ctrl = new AbortController();
+    this.ctrl = ctrl;
+    let timedOut = false;
+    const t = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeout);
+    let r, j;
+    try {
+      r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body), signal: ctrl.signal,
+      });
+      j = await r.json().catch(() => ({}));
+    } catch (e) {
+      if (e.name === 'AbortError') { const err = new Error(timedOut ? 'Gemini ha tardado demasiado en responder.' : 'Cancelado'); err.cancelled = !timedOut; err.timeout = timedOut; throw err; }
+      throw new Error('Sin conexión con Gemini. Revisa internet.');
+    } finally { clearTimeout(t); if (this.ctrl === ctrl) this.ctrl = null; }
     if (!r.ok) {
       const m = j.error?.message || r.status;
       if (r.status === 429) throw new Error('Gemini: se ha alcanzado el límite gratuito por ahora. Prueba en un minuto.');
-      if (r.status === 404) throw new Error(`Gemini: el modelo "${this.model()}" no existe. Cámbialo en Ajustes.`);
+      if (r.status === 404) { const e = new Error(`Gemini: el modelo "${model}" no está disponible.`); e.notFound = true; throw e; }
+      if (r.status === 503 || r.status === 500) { const e = new Error('Gemini está saturado ahora mismo. Prueba en un rato.'); e.overloaded = true; throw e; }
+      if (r.status === 400 && /API key/i.test(m)) throw new Error('Gemini: la clave no es válida. Revísala en Ajustes.');
       throw new Error('Gemini: ' + m);
     }
     const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
     return extractJSON(text);
   },
-  async fromUrl(url) {
-    return this.call([{ text: RECIPE_PROMPT + `\n\nLee la receta de esta página web y conviértela: ${url}\nPon "fuente": "${url}".` }], { urlTool: true });
+  async fromUrl(url, onStage) {
+    const ask = recipePrompt() + `\n\nLee la receta de esta página web y conviértela: ${url}\nPon "fuente": "${url}". Si no puedes abrir la página, no inventes: devuelve {"error": "no accesible"}.`;
+    const ok = (d) => d && !d.error && Array.isArray(d.ingredientes) && d.ingredientes.length;
+    let first;
+    try { const d = await this.call([{ text: ask }], { tool: 'url', timeout: 60000 }); if (ok(d)) return d; }
+    catch (e) { if (e.cancelled) throw e; first = e; }
+    onStage?.('Buscando la receta por otro camino…');
+    try {
+      const d = await this.call([{ text: ask + '\nUsa la búsqueda de Google para encontrar el contenido de esa página concreta.' }], { tool: 'search', timeout: 60000 });
+      if (ok(d)) return d;
+    } catch (e) { if (e.cancelled) throw e; }
+    throw new Error('No he podido leer esa web (algunas bloquean el acceso). Copia el texto de la receta y usa "Pegar texto".' + (first && !first.timeout ? ' Detalle: ' + first.message : ''));
   },
   async fromText(text) {
-    return this.call([{ text: RECIPE_PROMPT + '\n\nTexto o dictado de la receta:\n' + text }]);
+    return this.call([{ text: recipePrompt() + '\n\nTexto o dictado de la receta:\n' + text }]);
   },
   async improve(r, val) {
     const prompt = `Eres un cocinero experto y práctico. Esta es una receta casera en JSON y la valoración que hizo quien la cocinó.
@@ -678,7 +728,7 @@ Devuelve SOLO JSON: {"diagnostico": "1-2 frases", "sugerencias": [{"titulo": "co
     return this.call([{ text: prompt }]);
   },
   async apply(r, sug) {
-    const prompt = RECIPE_PROMPT + `
+    const prompt = recipePrompt() + `
 
 Esta es la receta actual en JSON:
 ${JSON.stringify(cleanForAI(r))}
@@ -689,7 +739,7 @@ Devuelve la receta COMPLETA con el cambio aplicado. Conserva el mismo título, l
   },
   async fromAudio(base64, mime) {
     return this.call([
-      { text: RECIPE_PROMPT + '\n\nEl audio adjunto es una persona contando cómo prepara la receta paso a paso, quizá mientras cocina. Escúchalo entero y conviértelo en la receta.' },
+      { text: recipePrompt() + '\n\nEl audio adjunto es una persona contando cómo prepara la receta paso a paso, quizá mientras cocina. Escúchalo entero y conviértelo en la receta.' },
       { inline_data: { mime_type: mime, data: base64 } },
     ]);
   },
@@ -925,9 +975,10 @@ const ICON = {
 };
 
 const App = {
-  route: '', params: [], factors: {}, filter: ls.get('filter', 'todas'), query: '', draft: null,
+  route: '', params: [], factors: {}, filter: ls.get('filter', 'todas'), cat: ls.get('cat', ''), query: '', draft: null,
   async start() {
     $('#btn-settings').onclick = () => (location.hash = '#/ajustes');
+    $('#btn-timer').onclick = () => (location.hash = '#/temporizador');
     $('#btn-back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
     $('#alarm-stop').onclick = () => Alarm.stop();
     window.addEventListener('hashchange', () => this.render());
@@ -956,7 +1007,9 @@ const App = {
   setTitle(t, back) { $('#title').textContent = t; $('#btn-back').hidden = !back; document.title = t === 'Recetario' ? t : t + ' · Recetario'; },
   refresh(soft) {
     // repinta la vista actual salvo si se está editando
-    if (['editar', 'nueva', 'valorar'].includes(this.route)) return;
+    if (['editar', 'nueva', 'valorar', 'nevera'].includes(this.route)) return;
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && $('#view').contains(ae)) return; // no interrumpir mientras se escribe
     if (soft && this.route !== 'cocina' && this.route !== 'temporizador') return;
     this.render(true);
   },
@@ -966,11 +1019,12 @@ const App = {
     this.route = parts[0] || 'lista';
     this.params = parts.slice(1);
     const v = $('#view');
-    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === (['receta', 'editar', 'historial', 'valorar'].includes(this.route) ? 'lista' : this.route)));
+    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'compra' }[this.route] || this.route)));
     const fn = {
       lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
       temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint,
       historial: viewHistory, valorar: viewRate,
+      planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, categorias: viewCategories, tareas: viewJobs,
     }[this.route] || viewList;
     v.innerHTML = '';
     fn(v, this.params);
@@ -984,13 +1038,17 @@ const App = {
 function viewList(v) {
   App.setTitle('Recetario', false);
   const all = Store.list;
-  const tags = [...new Set(all.flatMap((r) => r.etiquetas))].sort((a, b) => a.localeCompare(b, 'es')).slice(0, 20);
+  const cats = Shared.cats().filter((c) => all.some((r) => r.categoria === c));
+  if (all.some((r) => !r.categoria)) cats.push('Sin categoría');
   v.innerHTML = `
     <div class="search">${ICON.search}<input id="q" type="search" placeholder="Buscar receta o ingrediente" value="${esc(App.query)}"></div>
     <div class="chips" id="chips">
       ${[['todas', 'Todas'], ['probadas', '✓ Probadas'], ['pendientes', 'Por probar']].map(([k, l]) => `<button class="chip ${App.filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}
-      ${tags.map((t) => `<button class="chip ${App.filter === 'tag:' + t ? 'on' : ''}" data-f="tag:${esc(t)}">${esc(t)}</button>`).join('')}
     </div>
+    ${cats.length ? `<div class="chips" id="cats">
+      <button class="chip cat ${!App.cat ? 'on' : ''}" data-c="">Todas las categorías</button>
+      ${cats.map((c) => `<button class="chip cat ${App.cat === c ? 'on' : ''}" data-c="${esc(c)}">${esc(c)}</button>`).join('')}
+    </div>` : ''}
     <div id="results"></div>`;
   const draw = () => {
     const q = App.query.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
@@ -998,7 +1056,7 @@ function viewList(v) {
     let list = all.filter((r) => {
       if (App.filter === 'probadas' && !r.probada) return false;
       if (App.filter === 'pendientes' && r.probada) return false;
-      if (App.filter.startsWith('tag:') && !r.etiquetas.includes(App.filter.slice(4))) return false;
+      if (App.cat === 'Sin categoría' ? r.categoria : App.cat && r.categoria !== App.cat) return false;
       if (!q) return true;
       return norm(r.titulo).includes(q) || r.ingredientes.some((i) => norm(i.nombre).includes(q)) || r.etiquetas.some((t) => norm(t).includes(q));
     });
@@ -1013,6 +1071,7 @@ function viewList(v) {
         <div class="ph" ${r.fotos[0] ? `data-foto="${esc(r.fotos[0])}" data-emoji` : ''}>🍲</div>
         <div class="body">
           <h3>${esc(r.titulo)}</h3>
+          ${r.categoria ? `<div class="muted small" style="margin-bottom:4px">${esc(r.categoria)}</div>` : ''}
           <span class="badge ${r.probada ? 'ok' : 'todo'}">${r.probada ? '✓ Probada' : 'Por probar'}</span>
           ${r.tiempoTotalMin ? `<span class="muted small"> · ${fmtDur(r.tiempoTotalMin * 60)}</span>` : ''}
         </div>
@@ -1020,9 +1079,13 @@ function viewList(v) {
     Fotos.hydrate(res);
   };
   $('#q', v).oninput = (e) => { App.query = e.target.value; draw(); };
-  $$('.chip', v).forEach((c) => c.onclick = () => {
+  $$('#chips .chip', v).forEach((c) => c.onclick = () => {
     App.filter = c.dataset.f; ls.set('filter', App.filter);
-    $$('.chip', v).forEach((x) => x.classList.toggle('on', x === c)); draw();
+    $$('#chips .chip', v).forEach((x) => x.classList.toggle('on', x === c)); draw();
+  });
+  $$('#cats .chip', v).forEach((c) => c.onclick = () => {
+    App.cat = c.dataset.c; ls.set('cat', App.cat);
+    $$('#cats .chip', v).forEach((x) => x.classList.toggle('on', x === c)); draw();
   });
   draw();
 }
@@ -1041,6 +1104,7 @@ function viewRecipe(v, [id]) {
       <h2 class="rtitle">${esc(r.titulo)}</h2>
       ${r.descripcion ? `<p class="muted" style="margin:0 0 6px">${esc(r.descripcion)}</p>` : ''}
       <div class="meta">
+        ${r.categoria ? `<span>📂 ${esc(r.categoria)}</span>` : ''}
         ${r.tiempoTotalMin ? `<span>⏱ ${fmtDur(r.tiempoTotalMin * 60)}</span>` : ''}
         <span>👥 ${fmtNum(r.raciones * factor)} raciones</span>
         <span>${r.pasos.length} pasos</span>
@@ -1091,6 +1155,9 @@ function viewRecipe(v, [id]) {
         <a class="btn secondary" style="width:100%" href="#/valorar/${r.id}">⭐ Valorar y pedir consejo</a>
       </div>
 
+      <button class="hist-link" id="to-event" style="width:100%;border:0;font:inherit;text-align:left;cursor:pointer">
+        <span>📅</span><div class="grow"><b>Guardar para un evento</b><div class="muted small">Cumpleaños, Navidad, una comida con amigos…</div></div><span class="muted">›</span>
+      </button>
       <a class="hist-link" href="#/historial/${r.id}">
         <span>🕘</span><div class="grow"><b>Historial de versiones</b><div class="muted small">${r.historial.length ? `${r.historial.length} ${r.historial.length === 1 ? 'versión anterior' : 'versiones anteriores'} · último cambio ${fmtFecha(r.modificada)}` : 'Aún no hay cambios guardados'}</div></div><span class="muted">›</span>
       </a>
@@ -1098,6 +1165,7 @@ function viewRecipe(v, [id]) {
 
       <div class="row" style="margin-top:16px">
         <a class="btn secondary grow" href="#/editar/${r.id}">${ICON.edit} Editar</a>
+        <button class="btn secondary grow" id="share-pdf">📤 Compartir PDF</button>
         <a class="btn secondary grow" href="#/imprimir/${r.id}">${ICON.print} Imprimir</a>
         <button class="btn danger" id="del" aria-label="Eliminar">${ICON.trash}</button>
       </div>
@@ -1122,6 +1190,8 @@ function viewRecipe(v, [id]) {
       await Store.remove(r.id); location.hash = '#/';
     };
     $('#cook', v).onclick = () => Cook.start(r.id, factor);
+    $('#share-pdf', v).onclick = () => Pdf.shareRecipes([r], r.titulo, factor);
+    $('#to-event', v).onclick = () => pickEvent(r.id, r.raciones * factor);
   };
   draw();
 }
@@ -1140,6 +1210,11 @@ function viewEditor(v, [id]) {
       <div class="stack">
         <label class="field"><span>Nombre de la receta</span><input id="f-titulo" value="${esc(r.titulo === 'Receta sin título' ? '' : r.titulo)}" placeholder="Berenjenas asadas al ajo"></label>
         <label class="field"><span>Descripción corta</span><input id="f-desc" value="${esc(r.descripcion)}"></label>
+        <label class="field"><span>Categoría</span><select id="f-cat">
+          <option value="">Sin categoría</option>
+          ${[...new Set([...Shared.cats(), r.categoria].filter(Boolean))].map((c) => `<option ${c === r.categoria ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+          <option value="__nueva">+ Nueva categoría…</option>
+        </select></label>
         <div class="row">
           <label class="field grow"><span>Raciones</span><input id="f-rac" inputmode="decimal" value="${fmtNum(r.raciones)}"></label>
           <label class="field grow"><span>Tiempo total (min)</span><input id="f-tiempo" inputmode="numeric" value="${r.tiempoTotalMin || ''}"></label>
@@ -1211,6 +1286,7 @@ function viewEditor(v, [id]) {
   const read = () => {
     r.titulo = $('#f-titulo', v).value.trim();
     r.descripcion = $('#f-desc', v).value.trim();
+    r.categoria = $('#f-cat', v).value === '__nueva' ? r.categoria : $('#f-cat', v).value;
     r.raciones = parseNum($('#f-rac', v).value) || 4;
     r.tiempoTotalMin = parseNum($('#f-tiempo', v).value) || null;
     r.probada = $('#f-probada', v).checked;
@@ -1258,6 +1334,13 @@ function viewEditor(v, [id]) {
       for (const f of e.target.files) { try { r.fotos.push(await Fotos.addFile(f)); } catch (err) { toast(err.message); } }
       draw();
     };
+    $('#f-cat', v).onchange = (e) => {
+      if (e.target.value !== '__nueva') return;
+      const n = (prompt('Nombre de la nueva categoría') || '').trim();
+      read();
+      if (n) { Shared.addCat(n); r.categoria = n; }
+      draw();
+    };
     $('#cancel', v).onclick = () => { App.draft = null; history.back(); };
     $('#save', v).onclick = async () => {
       read();
@@ -1289,8 +1372,15 @@ function viewAdd(v, [mode]) {
     v.innerHTML = `<div class="card stack"><h3>Falta la clave de Gemini</h3><p class="muted">Para leer webs, audios o textos hace falta la clave gratuita de Google AI Studio. Pégala una vez en Ajustes.</p><a class="btn" href="#/ajustes">Ir a Ajustes</a></div>`;
     return true;
   };
-  const working = (msg) => { v.innerHTML = `<div class="center" style="padding:40px 10px"><div class="spinner"></div><p>${esc(msg)}</p><p class="muted small">Puede tardar unos segundos.</p></div>`; };
+  const working = (msg) => {
+    const t0 = Date.now();
+    v.innerHTML = `<div class="center" style="padding:40px 10px"><div class="spinner"></div><p id="wk-msg">${esc(msg)}</p><p class="muted small"><span id="wk-t">0</span> s · suele tardar entre 10 y 40 segundos</p><button class="btn secondary small" id="wk-x">Cancelar</button></div>`;
+    $('#wk-x', v).onclick = () => { Gemini.cancel(); App.render(); };
+    const iv = setInterval(() => { const el = $('#wk-t', v); if (!el) return clearInterval(iv); el.textContent = Math.round((Date.now() - t0) / 1000); }, 1000);
+  };
+  const stage = (msg) => { const el = $('#wk-msg', v); if (el) el.textContent = msg; };
   const fail = (e, retry) => {
+    if (e.cancelled) return;
     v.innerHTML = `<div class="card stack"><h3>No se ha podido</h3><p class="muted">${esc(e.message)}</p><div class="row"><button class="btn" id="retry">Volver a intentar</button><a class="btn secondary" href="#/nueva/texto">Pegar el texto</a></div></div>`;
     $('#retry', v).onclick = retry;
   };
@@ -1301,6 +1391,7 @@ function viewAdd(v, [mode]) {
       <a class="add-opt" href="#/nueva/url"><div class="ico">${ICON.link}</div><div><b>Desde una web</b><span>Pega el enlace de la receta que has visto</span></div></a>
       <a class="add-opt" href="#/nueva/voz"><div class="ico">${ICON.mic}</div><div><b>Por voz</b><span>Cuenta cómo la haces y se escribe sola</span></div></a>
       <a class="add-opt" href="#/nueva/texto"><div class="ico">${ICON.text}</div><div><b>Pegar texto</b><span>De un mensaje, una nota o una foto copiada</span></div></a>
+      <a class="add-opt" href="#/nevera"><div class="ico">📷</div><div><b>Foto de la nevera</b><span>Te propone recetas y la lista de la compra</span></div></a>
       <a class="add-opt" href="#/editar/nuevo"><div class="ico">${ICON.pen}</div><div><b>Escribirla a mano</b><span>Ingredientes, pasos, tiempos y fotos</span></div></a>
     </div>
     <p class="muted small center" style="margin-top:16px">Consejo: desde Chrome, pulsa Compartir en cualquier receta y elige "Recetario".</p>`;
@@ -1317,9 +1408,8 @@ function viewAdd(v, [mode]) {
     const go = async () => {
       const url = $('#url', v)?.value.trim() || pre;
       if (!/^https?:\/\//.test(url)) { toast('Pega un enlace que empiece por https://'); return; }
-      working('Leyendo la receta de la web…');
-      try { const d = await Gemini.fromUrl(url); d.fuente = d.fuente || url; goEditor(d); }
-      catch (e) { fail(e, () => App.render()); }
+      let host = url; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch {}
+      runJobInView(v, 'url', 'Receta de ' + host, { url }, 'Leyendo la receta de la web…');
     };
     $('#go', v).onclick = go;
     if (pre) go();
@@ -1332,8 +1422,7 @@ function viewAdd(v, [mode]) {
       <button class="btn btn-big" id="go">Convertir en receta</button></div>`;
     $('#go', v).onclick = async () => {
       const t = $('#txt', v).value.trim(); if (!t) return;
-      working('Ordenando la receta…');
-      try { goEditor(await Gemini.fromText(t)); } catch (e) { fail(e, () => App.render()); }
+      runJobInView(v, 'texto', 'Receta pegada', { texto: t }, 'Ordenando la receta…');
     };
     return;
   }
@@ -1354,7 +1443,7 @@ function viewAdd(v, [mode]) {
         try { b64 = await blobToWavBase64(blob); }
         catch { b64 = await blobToBase64(blob); mime = (blob.type || 'audio/mp3').split(';')[0]; }
         if (b64.length > 19e6) throw new Error('El audio es demasiado largo. Graba en varios trozos de menos de 8 minutos.');
-        goEditor(await Gemini.fromAudio(b64, mime));
+        runJobInView(v, 'voz', 'Receta por voz', { b64, mime }, 'Escuchando el audio y escribiendo la receta…');
       } catch (e) { fail(e, () => App.render()); }
     };
     $('#rec', v).onclick = async () => {
@@ -1435,7 +1524,8 @@ function viewCook(v) {
       <div id="adjust-box"></div>
       ${nextP ? `<div class="next-peek">Después: <b>${esc(stepPlain(nextP.texto, r, s.factor).slice(0, 90))}${nextP.texto.length > 90 ? '…' : ''}</b></div>` : ''}
     </div>
-    <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="next">${s.step === total - 1 ? 'Terminar' : 'Siguiente'}</button></div>`;
+    <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="next">${s.step === total - 1 ? 'Terminar' : 'Siguiente'}</button></div>
+    ${s.step < total - 1 ? `<button class="btn ghost small" id="finish" style="width:100%;margin-top:8px">🏁 Dar por terminada ya</button>` : ''}`;
   }
 
   v.innerHTML = `${tabs}
@@ -1467,6 +1557,10 @@ function viewCook(v) {
   $$('[data-tadd]', v).forEach((b) => b.onclick = () => { Timers.add(b.dataset.tadd, 60); App.render(true); });
   $$('[data-ttog]', v).forEach((b) => b.onclick = () => { Timers.toggle(b.dataset.ttog); App.render(true); });
   $$('[data-tdel]', v).forEach((b) => b.onclick = () => { Timers.remove(b.dataset.tdel); App.render(true); });
+  $('#finish', v) && ($('#finish', v).onclick = () => {
+    Timers.list.filter((t) => t.rid === r.id).forEach((t) => Timers.remove(t.id));
+    s.step = total; Cook.save(); App.render();
+  });
   $('#adjust', v) && ($('#adjust', v).onclick = () => adjustStep($('#adjust-box', v), r, s));
 }
 
@@ -1688,7 +1782,7 @@ function viewSettings(v) {
         ${last ? `<p class="muted small">Última sincronización: ${new Date(last).toLocaleString('es-ES')}</p>` : ''}
         <button class="btn secondary" id="sync">Sincronizar ahora</button>` : '<p class="muted small">Elige dónde se guardan las recetas.</p>'}
       ${!f || f.own ? `
-        ${!f ? `<button class="btn" id="own">Crear carpeta "Recetario" en mi OneDrive</button>` : ''}
+        ${!f ? `<button class="btn" id="own">Crear carpeta "Documentos IA › Recetario" en mi OneDrive</button>` : ''}
         ${f?.own ? `<p class="small">Para que tu mujer vea y añada recetas, crea un enlace y ábrelo en su móvil desde esta misma app (Ajustes → Pegar enlace).</p>
           <button class="btn" id="share">Crear enlace para compartir</button>
           ${f.link ? `<code class="link" id="linktxt">${esc(f.link)}</code><div class="row"><button class="btn small secondary" id="copy">Copiar</button>${navigator.share ? '<button class="btn small secondary" id="send">Enviar…</button>' : ''}</div>` : ''}` : ''}` : ''}
@@ -1708,7 +1802,9 @@ function viewSettings(v) {
     <div class="card stack">
       <h3>Recetario</h3>
       <p class="muted small">${Store.list.length} recetas · ${Store.list.filter((r) => r.probada).length} probadas</p>
-      <a class="btn secondary" href="#/imprimir/todas">${ICON.print} Imprimir o guardar en PDF todo el recetario</a>
+      <a class="btn secondary" href="#/categorias">📂 Categorías</a>
+      <button class="btn secondary" id="share-all">📤 Compartir todo el recetario en PDF</button>
+      <a class="btn secondary" href="#/imprimir/todas">${ICON.print} Imprimir todo el recetario</a>
       <div class="row"><button class="btn secondary grow" id="export">Descargar copia</button><label class="btn secondary grow">Restaurar copia<input type="file" accept=".json,application/json" hidden id="import"></label></div>
     </div>
 
@@ -1739,9 +1835,12 @@ function viewSettings(v) {
   on('#gsave', () => { ls.set('gemini_key', $('#gkey', v).value.trim()); ls.set('gemini_model', $('#gmodel', v).value.trim()); toast('Guardado'); });
   on('#gtest', async () => {
     ls.set('gemini_key', $('#gkey', v).value.trim()); ls.set('gemini_model', $('#gmodel', v).value.trim());
-    toast('Probando…', null, 0);
-    try { const r = await Gemini.fromText('Tortilla francesa: batir 2 huevos con sal y cuajar 1 minuto en sartén con un poco de aceite.'); toast('Funciona ✓ (' + (r.titulo || 'ok') + ')'); }
-    catch (e) { toast(e.message, null, 7000); }
+    const t0 = Date.now();
+    toast('Probando… (puede tardar hasta 30 s)', null, 0);
+    try {
+      const r = await Gemini.call([{ text: 'Responde solo este JSON: {"ok": true, "plato": "tortilla"}' }], { timeout: 30000 });
+      toast(`Funciona ✓ en ${Math.round((Date.now() - t0) / 1000)} s (modelo ${ls.get('gemini_model', '') || ls.get('gemini_ok_model', '')})`, null, 6000);
+    } catch (e) { toast(e.message, null, 9000); }
   });
   on('#export', async () => {
     const data = { app: 'recetario', version: APP_VERSION, fecha: new Date().toISOString(), recetas: Store.list.map(({ _sync, _remoteMod, _deleted, ...r }) => r) };
@@ -1757,6 +1856,7 @@ function viewSettings(v) {
       toast(`${list.length} recetas importadas`); App.render(true);
     } catch (err) { toast('Archivo no válido'); }
   };
+  on('#share-all', () => Pdf.shareRecipes(Store.list, 'Recetario'));
   on('#upd', async () => { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); if (!reg?.waiting) toast('Ya tienes la última versión'); });
 }
 
@@ -1794,4 +1894,4 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
 }
 
-App.start();
+// App.start() se llama al final de features.js

@@ -332,6 +332,35 @@ code.link { display: block; word-break: break-all; background: var(--surface-2);
 .val .tags span { font-size: 12px; background: var(--accent-soft); color: var(--accent-2); border-radius: 10px; padding: 2px 8px; }
 .tip { margin-bottom: 10px; }
 
+/* Planes, compra, nevera, tareas */
+.seg { display: flex; background: var(--surface-2); border-radius: 12px; padding: 4px; gap: 4px; margin-bottom: 12px; }
+.seg a { flex: 1; text-align: center; padding: 9px 4px; border-radius: 9px; text-decoration: none; color: var(--text); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.seg a.on { background: var(--surface); box-shadow: var(--shadow); color: var(--accent-2); }
+.day { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px; margin-top: 10px; }
+.day.today { outline: 2px solid var(--accent); }
+.dname { font-weight: 700; margin-bottom: 6px; }
+.meal { padding: 8px 0; border-top: 1px solid var(--line); }
+.meal .mk { font-size: 18px; }
+.meal a { color: inherit; }
+.stars.kid { color: #e07b9b; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tags span { font-size: 12px; background: var(--accent-soft); color: var(--accent-2); border-radius: 10px; padding: 2px 8px; }
+.shop { list-style: none; padding: 0; margin: 10px 0 0; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); }
+.shop li { display: flex; align-items: center; gap: 12px; padding: 10px 6px 10px 14px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.shop li:last-child { border-bottom: 0; }
+.shop .box { width: 24px; height: 24px; border-radius: 7px; border: 2px solid var(--line); display: grid; place-items: center; flex: 0 0 24px; color: #fff; font-weight: 700; font-size: 14px; }
+.shop li.done .box { background: var(--ok); border-color: var(--ok); }
+.shop li.done .grow { text-decoration: line-through; color: var(--muted); }
+.shop .note { display: block; font-size: 12px; color: var(--muted); }
+.shop .icon-btn { width: 36px; height: 36px; color: var(--muted); }
+.shop .icon-btn svg { width: 18px; height: 18px; }
+.sheet { position: fixed; inset: 0; z-index: 80; background: rgba(20, 28, 15, .45); display: flex; align-items: flex-end; justify-content: center; }
+.sheet-card { background: var(--bg); width: 100%; max-width: 560px; border-radius: 20px 20px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); max-height: 80vh; overflow: auto; display: grid; gap: 8px; }
+.jobs-ind { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 4px; background: rgba(255,255,255,.18); padding: 4px 9px; border-radius: 14px; }
+.mini-spin { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; }
+input[type=range] { accent-color: var(--accent); min-height: 0; padding: 0; border: 0; background: transparent; }
+.chip.cat { font-size: 13px; padding: 5px 12px; }
+
 /* Impresión */
 .print-only { display: none; }
 @media print {

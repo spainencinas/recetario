@@ -1,9 +1,9 @@
 /* Service worker del Recetario.
    Para publicar una versión nueva basta con cambiar VERSION:
    los móviles verán el aviso "Hay una versión nueva" y se actualizan con un toque. */
-const VERSION = 'v1.3.1';
+const VERSION = 'v1.4.0';
 const CACHE = 'recetario-' + VERSION;
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'chef.svg'];
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'features.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'chef.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
