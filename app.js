@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.1';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -100,6 +100,9 @@ function normalizeRecipe(r) {
     creada: r.creada || new Date().toISOString(),
     modificada: r.modificada || new Date().toISOString(),
     autor: r.autor || '',
+    notaCambio: r.notaCambio || '',
+    historial: Array.isArray(r.historial) ? r.historial : [],
+    valoraciones: Array.isArray(r.valoraciones) ? r.valoraciones : [],
   };
   const usedIds = new Set();
   (r.ingredientes || []).forEach((i, n) => {
@@ -159,6 +162,98 @@ function stepIngs(text, recipe) {
   return ids.map((id) => recipe.ingredientes.find((i) => i.id === id)).filter(Boolean);
 }
 
+/* ---------------- Historial de versiones ---------------- */
+const MAX_VERSIONS = 40;
+const VERSION_FIELDS = ['titulo', 'descripcion', 'raciones', 'tiempoTotalMin', 'etiquetas', 'ingredientes', 'pasos', 'notas', 'fotos', 'fuente'];
+function versionKey(r) { const o = {}; VERSION_FIELDS.forEach((k) => (o[k] = r[k])); return JSON.stringify(o); }
+function recipeChanged(a, b) { return versionKey(normalizeRecipe(a)) !== versionKey(normalizeRecipe(b)); }
+function snapshotOf(r) {
+  const o = { fecha: r.modificada || r.creada, nota: r.notaCambio || '', autor: r.autor || '' };
+  VERSION_FIELDS.forEach((k) => (o[k] = JSON.parse(JSON.stringify(r[k] ?? null))));
+  return o;
+}
+function qtyStr(i) { return i.cantidad == null ? 'al gusto' : `${fmtNum(i.cantidad)}${i.unidad ? ' ' + i.unidad : ''}`; }
+// Lista legible de lo que cambia al pasar de la versión a a la b
+function diffRecipes(a, b) {
+  a = normalizeRecipe(a); b = normalizeRecipe(b);
+  const out = [];
+  if (a.titulo !== b.titulo) out.push(['mod', `Nombre: «${a.titulo}» → «${b.titulo}»`]);
+  if (a.raciones !== b.raciones) out.push(['mod', `Raciones: ${fmtNum(a.raciones)} → ${fmtNum(b.raciones)}`]);
+  if (a.tiempoTotalMin !== b.tiempoTotalMin) out.push(['mod', `Tiempo total: ${fmtDur((a.tiempoTotalMin || 0) * 60) || '—'} → ${fmtDur((b.tiempoTotalMin || 0) * 60) || '—'}`]);
+  const A = new Map(a.ingredientes.map((i) => [i.id, i])), B = new Map(b.ingredientes.map((i) => [i.id, i]));
+  for (const [id, i] of B) {
+    const o = A.get(id);
+    if (!o) out.push(['add', `Ingrediente nuevo: ${i.nombre} (${qtyStr(i)})`]);
+    else {
+      if (o.nombre !== i.nombre) out.push(['mod', `Ingrediente: ${o.nombre} → ${i.nombre}`]);
+      if (o.cantidad !== i.cantidad || o.unidad !== i.unidad) out.push(['mod', `${i.nombre}: ${qtyStr(o)} → ${qtyStr(i)}`]);
+      if (o.nota !== i.nota && i.nota) out.push(['mod', `${i.nombre}: nota «${i.nota}»`]);
+    }
+  }
+  for (const [id, o] of A) if (!B.has(id)) out.push(['del', `Quitado: ${o.nombre} (${qtyStr(o)})`]);
+  const n = Math.max(a.pasos.length, b.pasos.length);
+  for (let k = 0; k < n; k++) {
+    const pa = a.pasos[k], pb = b.pasos[k];
+    if (!pa) { out.push(['add', `Paso ${k + 1} nuevo: «${stepPlain(pb.texto, b, 1)}»`]); continue; }
+    if (!pb) { out.push(['del', `Paso ${k + 1} quitado: «${stepPlain(pa.texto, a, 1)}»`]); continue; }
+    const ta = stepPlain(pa.texto, a, 1), tb = stepPlain(pb.texto, b, 1);
+    if (ta !== tb) out.push(['mod', `Paso ${k + 1}: «${ta}» → «${tb}»`]);
+    if ((pa.segundos || 0) !== (pb.segundos || 0)) out.push(['mod', `Paso ${k + 1}, tiempo: ${fmtDur(pa.segundos) || 'sin tiempo'} → ${fmtDur(pb.segundos) || 'sin tiempo'}`]);
+    const tma = JSON.stringify(pa.thermomix || null), tmb = JSON.stringify(pb.thermomix || null);
+    if (tma !== tmb) {
+      const d = (t) => t ? [t.temperatura, t.velocidad && 'vel. ' + t.velocidad, t.inverso && 'inverso'].filter(Boolean).join(' · ') || 'Thermomix' : 'sin Thermomix';
+      out.push(['mod', `Paso ${k + 1}, Thermomix: ${d(pa.thermomix)} → ${d(pb.thermomix)}`]);
+    }
+  }
+  if (a.notas !== b.notas) out.push(['mod', 'Notas modificadas']);
+  if (JSON.stringify(a.fotos) !== JSON.stringify(b.fotos)) out.push(['mod', `Fotos: ${a.fotos.length} → ${b.fotos.length}`]);
+  if (JSON.stringify(a.etiquetas) !== JSON.stringify(b.etiquetas)) out.push(['mod', `Etiquetas: ${a.etiquetas.join(', ') || '—'} → ${b.etiquetas.join(', ') || '—'}`]);
+  if (a.descripcion !== b.descripcion) out.push(['mod', 'Descripción modificada']);
+  return out;
+}
+function diffHTML(list) {
+  if (!list.length) return '<p class="muted small">Sin cambios en ingredientes ni pasos.</p>';
+  const ico = { add: '＋', del: '－', mod: '✎' };
+  return `<ul class="diff">${list.map(([t, txt]) => `<li class="${t}"><span>${ico[t]}</span>${esc(txt)}</li>`).join('')}</ul>`;
+}
+function fmtFecha(iso) {
+  try { return new Date(iso).toLocaleString('es-ES', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return iso; }
+}
+
+/* ---------------- Valoraciones y consejos ---------------- */
+const SENSACIONES = {
+  Sabor: ['Perfecto', 'Soso', 'Salado', 'Picante', 'Dulce', 'Ácido', 'Amargo', 'Muy especiado', 'Le falta algo'],
+  Textura: ['Seco', 'Duro', 'Pasado', 'Crudo', 'Grasiento', 'Aguado', 'Muy espeso', 'Apelmazado'],
+  Otros: ['Para repetir', 'Mucho trabajo', 'Poca cantidad', 'Demasiada cantidad', 'Tarda mucho'],
+};
+const TIPS = {
+  'Soso': ['Sube la sal un 15–20 % y prueba antes de servir.', 'Unas gotas de limón o vinagre al final realzan todos los sabores.', 'Cocina con caldo en vez de agua o añade un chorrito de salsa de soja.'],
+  'Salado': ['Baja la sal un 25 % y sala al final, cuando esté reducido.', 'Si te has pasado: añade patata, más verdura o un poco de nata o tomate para diluir.', 'Ojo con caldos de pastilla, embutidos y quesos: ya llevan sal.'],
+  'Picante': ['Reduce la guindilla o pimienta a la mitad.', 'Un poco de yogur, nata, leche de coco o azúcar suaviza el picor.'],
+  'Dulce': ['Reduce el azúcar o la cebolla caramelizada.', 'Equilibra con un toque ácido (vinagre, limón) o una pizca de sal.'],
+  'Ácido': ['Una pizca de azúcar o bicarbonato corrige la acidez del tomate.', 'Cocina el tomate más tiempo o añade un poco de nata o mantequilla.'],
+  'Amargo': ['Evita quemar el ajo o las especias: añádelos a fuego más bajo.', 'Un poco de sal, azúcar o grasa disimula el amargor.'],
+  'Muy especiado': ['Reduce las especias a dos tercios.', 'Añade más base (caldo, tomate, nata) para repartir el sabor.'],
+  'Le falta algo': ['Prueba un toque ácido (limón, vinagre) y sal al final.', 'Hierbas frescas picadas al servir (perejil, cilantro, albahaca).', 'Un sofrito más lento o un poco de vino al rehogar da más fondo.'],
+  'Seco': ['Reduce el tiempo de cocción o baja el fuego.', 'Añade más caldo o salsa, o tapa durante la cocción.', 'Deja reposar la carne tapada unos minutos antes de cortar.'],
+  'Duro': ['Cocina más tiempo a fuego más bajo.', 'Marina antes (yogur, vino, cítricos) o corta en piezas más pequeñas.'],
+  'Pasado': ['Reduce el tiempo de cocción unos minutos y vigila el último tramo.', 'Retira del fuego antes: el calor residual sigue cocinando.'],
+  'Crudo': ['Aumenta el tiempo de cocción o corta piezas más pequeñas.', 'Usa un termómetro o pincha para comprobar el punto.'],
+  'Grasiento': ['Reduce el aceite o la mantequilla un tercio.', 'Escurre sobre papel absorbente o retira la grasa de la superficie.'],
+  'Aguado': ['Reduce el líquido un 20 % o deja reducir más tiempo destapado.', 'Espesa con un poco de maicena disuelta en agua fría.'],
+  'Muy espeso': ['Añade más caldo o agua poco a poco.', 'Reduce la harina o la maicena.'],
+  'Apelmazado': ['No mezcles en exceso la masa.', 'Revisa la levadura y la proporción de líquido.'],
+  'Poca cantidad': ['Sube las raciones con la calculadora: se recalcula todo.'],
+  'Demasiada cantidad': ['Baja las raciones con la calculadora: se recalcula todo.'],
+  'Tarda mucho': ['Busca pasos que puedan hacerse a la vez y usa varios temporizadores.', 'Deja preparado el día antes lo que admita reposo.'],
+  'Mucho trabajo': ['Simplifica pasos: ¿alguno se puede hacer en la Thermomix?'],
+};
+function localTips(sens) {
+  const out = [];
+  for (const s of sens) for (const t of TIPS[s] || []) out.push({ titulo: s, detalle: t });
+  return out;
+}
+
 /* ---------------- Base de datos local (IndexedDB) ---------------- */
 const DB = {
   _db: null,
@@ -198,8 +293,16 @@ const Store = {
     this.list.sort((a, b) => a.titulo.localeCompare(b.titulo, 'es'));
   },
   get(id) { return this.list.find((r) => r.id === id); },
-  async save(r, { dirty = true } = {}) {
+  async save(r, { dirty = true, version = true } = {}) {
     r = normalizeRecipe(r);
+    const old = await DB.get('recetas', r.id);
+    if (old) {
+      // el historial siempre se toma de lo guardado, nunca de una copia antigua
+      r.historial = old.historial || [];
+      if (version && recipeChanged(old, r)) {
+        r.historial = [snapshotOf(old), ...r.historial].slice(0, MAX_VERSIONS);
+      } else if (!version) r.notaCambio = old.notaCambio || '';
+    }
     if (dirty) { r.modificada = new Date().toISOString(); r._sync = 'dirty'; }
     await DB.put('recetas', r);
     await this.load();
@@ -566,6 +669,24 @@ const Gemini = {
   async fromText(text) {
     return this.call([{ text: RECIPE_PROMPT + '\n\nTexto o dictado de la receta:\n' + text }]);
   },
+  async improve(r, val) {
+    const prompt = `Eres un cocinero experto y práctico. Esta es una receta casera en JSON y la valoración que hizo quien la cocinó.
+Receta: ${JSON.stringify(cleanForAI(r))}
+Valoración: ${val.estrellas || '?'} de 5 estrellas. Sensaciones: ${(val.sensaciones || []).join(', ') || 'ninguna'}. Comentario: «${val.comentario || ''}».
+Analiza qué ha podido fallar o cómo mejorarla y propone de 2 a 4 cambios concretos (con cantidades, tiempos o temperaturas cuando aplique), en español de España, breves.
+Devuelve SOLO JSON: {"diagnostico": "1-2 frases", "sugerencias": [{"titulo": "corto", "detalle": "qué cambiar exactamente y por qué"}]}`;
+    return this.call([{ text: prompt }]);
+  },
+  async apply(r, sug) {
+    const prompt = RECIPE_PROMPT + `
+
+Esta es la receta actual en JSON:
+${JSON.stringify(cleanForAI(r))}
+
+Aplica este cambio a la receta: «${sug.titulo}: ${sug.detalle}».
+Devuelve la receta COMPLETA con el cambio aplicado. Conserva el mismo título, los mismos "id" de los ingredientes que siguen igual y el resto de pasos sin tocar salvo lo necesario. Los ingredientes nuevos llevan ids que no existan todavía. Explica el cambio en "notas" solo si aporta algo.`;
+    return this.call([{ text: prompt }]);
+  },
   async fromAudio(base64, mime) {
     return this.call([
       { text: RECIPE_PROMPT + '\n\nEl audio adjunto es una persona contando cómo prepara la receta paso a paso, quizá mientras cocina. Escúchalo entero y conviértelo en la receta.' },
@@ -573,6 +694,10 @@ const Gemini = {
     ]);
   },
 };
+function cleanForAI(r) {
+  const { historial, valoraciones, fotos, _sync, _remoteMod, _deleted, notaCambio, ...rest } = r;
+  return rest;
+}
 function extractJSON(text) {
   let t = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
   const a = t.indexOf('{'), b = t.lastIndexOf('}');
@@ -831,7 +956,7 @@ const App = {
   setTitle(t, back) { $('#title').textContent = t; $('#btn-back').hidden = !back; document.title = t === 'Recetario' ? t : t + ' · Recetario'; },
   refresh(soft) {
     // repinta la vista actual salvo si se está editando
-    if (['editar', 'nueva'].includes(this.route)) return;
+    if (['editar', 'nueva', 'valorar'].includes(this.route)) return;
     if (soft && this.route !== 'cocina' && this.route !== 'temporizador') return;
     this.render(true);
   },
@@ -841,10 +966,11 @@ const App = {
     this.route = parts[0] || 'lista';
     this.params = parts.slice(1);
     const v = $('#view');
-    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === (this.route === 'receta' || this.route === 'editar' ? 'lista' : this.route)));
+    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === (['receta', 'editar', 'historial', 'valorar'].includes(this.route) ? 'lista' : this.route)));
     const fn = {
       lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
       temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint,
+      historial: viewHistory, valorar: viewRate,
     }[this.route] || viewList;
     v.innerHTML = '';
     fn(v, this.params);
@@ -958,6 +1084,16 @@ function viewRecipe(v, [id]) {
       </ol></div>
 
       ${r.notas ? `<div class="section-title">Notas</div><div class="card" style="white-space:pre-wrap">${esc(r.notas)}</div>` : ''}
+
+      <div class="section-title">Qué tal salió</div>
+      <div class="card">
+        ${r.valoraciones.length ? r.valoraciones.slice(0, 3).map(valHTML).join('') : '<p class="muted small" style="margin:0 0 10px">Todavía no la habéis valorado.</p>'}
+        <a class="btn secondary" style="width:100%" href="#/valorar/${r.id}">⭐ Valorar y pedir consejo</a>
+      </div>
+
+      <a class="hist-link" href="#/historial/${r.id}">
+        <span>🕘</span><div class="grow"><b>Historial de versiones</b><div class="muted small">${r.historial.length ? `${r.historial.length} ${r.historial.length === 1 ? 'versión anterior' : 'versiones anteriores'} · último cambio ${fmtFecha(r.modificada)}` : 'Aún no hay cambios guardados'}</div></div><span class="muted">›</span>
+      </a>
       ${r.etiquetas.length ? `<div class="chips">${r.etiquetas.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
 
       <div class="row" style="margin-top:16px">
@@ -1059,6 +1195,10 @@ function viewEditor(v, [id]) {
       <div class="section-title">Notas</div>
       <textarea id="f-notas" placeholder="Trucos, variantes, cómo conservar…">${esc(r.notas)}</textarea>
 
+      ${id !== 'nuevo' ? `<div class="section-title">¿Qué has cambiado?</div>
+      <input id="f-cambio" placeholder="Ej.: menos sal, 10 min más de horno (opcional)">
+      <p class="muted small" style="margin:6px 2px 0">La versión anterior queda guardada en el historial por si quieres volver atrás.</p>` : ''}
+
       <div class="actions-sticky">
         <button class="btn secondary" id="cancel">Cancelar</button>
         <button class="btn grow btn-big" id="save">Guardar receta</button>
@@ -1124,6 +1264,7 @@ function viewEditor(v, [id]) {
       if (!r.titulo) { toast('Ponle un nombre a la receta'); $('#f-titulo', v).focus(); return; }
       r.ingredientes = r.ingredientes.filter((i) => i.nombre);
       r.pasos = r.pasos.filter((p) => p.texto.trim());
+      r.notaCambio = $('#f-cambio', v)?.value.trim() || (id === 'nuevo' ? 'Receta creada' : 'Editada');
       const saved = await Store.save(r);
       App.draft = null;
       toast('Receta guardada');
@@ -1266,7 +1407,8 @@ function viewCook(v) {
       <div class="cook-nav"><button class="btn secondary" id="close">Cerrar</button><button class="btn btn-big" id="next">Empezar paso 1</button></div>`;
   } else if (s.step >= total) {
     body = `<div class="cook-step done-card"><img class="chef" src="chef.svg" alt="El cocinero"><h2>¡${esc(r.titulo)} terminada!</h2>
-      ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}</div>
+      ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}
+      <a class="btn secondary" style="width:100%;margin-top:10px" href="#/valorar/${r.id}">⭐ ¿Qué tal ha salido?</a></div>
       <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="close">Cerrar receta</button></div>`;
   } else {
     const p = r.pasos[s.step];
@@ -1289,6 +1431,8 @@ function viewCook(v) {
           <button class="btn small secondary" data-ttog="${tm.id}" aria-label="Pausa">${tm.paused ? ICON.play : ICON.pause}</button>
           <button class="btn small danger" data-tdel="${tm.id}" aria-label="Quitar">${ICON.x}</button>
         </div>` : `<button class="btn ok" id="tstart" style="width:100%;margin-top:6px">${ICON.play} Iniciar temporizador ${fmtDur(p.segundos)}</button>`) : ''}
+      <button class="btn ghost small" id="adjust" style="margin-top:8px">✏️ Ajustar este paso</button>
+      <div id="adjust-box"></div>
       ${nextP ? `<div class="next-peek">Después: <b>${esc(stepPlain(nextP.texto, r, s.factor).slice(0, 90))}${nextP.texto.length > 90 ? '…' : ''}</b></div>` : ''}
     </div>
     <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="next">${s.step === total - 1 ? 'Terminar' : 'Siguiente'}</button></div>`;
@@ -1323,6 +1467,159 @@ function viewCook(v) {
   $$('[data-tadd]', v).forEach((b) => b.onclick = () => { Timers.add(b.dataset.tadd, 60); App.render(true); });
   $$('[data-ttog]', v).forEach((b) => b.onclick = () => { Timers.toggle(b.dataset.ttog); App.render(true); });
   $$('[data-tdel]', v).forEach((b) => b.onclick = () => { Timers.remove(b.dataset.tdel); App.render(true); });
+  $('#adjust', v) && ($('#adjust', v).onclick = () => adjustStep($('#adjust-box', v), r, s));
+}
+
+/* Ajuste rápido de un paso mientras se cocina: crea una versión nueva */
+function adjustStep(box, r, s) {
+  if (box.innerHTML) { box.innerHTML = ''; return; }
+  const k = s.step, p = r.pasos[k];
+  const uses = stepIngs(p.texto, r);
+  const editable = p.texto.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, id) => { const i = r.ingredientes.find((x) => x.id === id); return i ? `«${i.nombre}»` : ''; });
+  box.innerHTML = `<div class="adjust">
+    <label class="field"><span>Qué hay que hacer</span><textarea id="aj-txt">${esc(editable)}</textarea></label>
+    ${uses.map((i) => `<div class="row"><span class="grow">${esc(i.nombre)}</span><input class="aj-q" data-id="${esc(i.id)}" inputmode="decimal" style="width:90px;text-align:right" value="${fmtNum(ingQty(i, s.factor))}"><span class="muted small" style="width:70px">${esc(i.unidad)}</span></div>`).join('')}
+    <div class="row"><span class="grow">Tiempo</span><input id="aj-min" inputmode="numeric" style="width:70px;text-align:center" placeholder="min" value="${p.segundos ? Math.floor(p.segundos / 60) : ''}"> min <input id="aj-seg" inputmode="numeric" style="width:64px;text-align:center" placeholder="s" value="${p.segundos % 60 || ''}"> s</div>
+    <input id="aj-nota" placeholder="Motivo (opcional): estaba soso, faltaba tiempo…">
+    <div class="row"><button class="btn secondary" id="aj-x">Cancelar</button><button class="btn grow" id="aj-ok">Guardar cambio</button></div>
+    <p class="muted small" style="margin:0">La versión anterior queda en el historial.</p>
+  </div>`;
+  $('#aj-x', box).onclick = () => (box.innerHTML = '');
+  $('#aj-ok', box).onclick = async () => {
+    const nr = JSON.parse(JSON.stringify(r));
+    let txt = $('#aj-txt', box).value;
+    nr.ingredientes.slice().sort((a, b) => b.nombre.length - a.nombre.length).forEach((i) => { txt = txt.split(`«${i.nombre}»`).join(`{{${i.id}}}`); });
+    nr.pasos[k].texto = txt.trim() || p.texto;
+    nr.pasos[k].segundos = (parseNum($('#aj-min', box).value) || 0) * 60 + (parseNum($('#aj-seg', box).value) || 0);
+    $$('.aj-q', box).forEach((inp) => {
+      const i = nr.ingredientes.find((x) => x.id === inp.dataset.id); const val = parseNum(inp.value);
+      if (i && val != null) i.cantidad = i.escalar ? Math.round((val / s.factor) * 1000) / 1000 : val;
+    });
+    nr.notaCambio = `Mientras cocinaba (paso ${k + 1})` + ($('#aj-nota', box).value.trim() ? ': ' + $('#aj-nota', box).value.trim() : '');
+    if (!recipeChanged(r, nr)) { box.innerHTML = ''; return; }
+    await Store.save(nr);
+    toast('Cambio guardado. Puedes verlo en el historial');
+    App.render(true);
+  };
+}
+
+/* ---------- Historial de versiones ---------- */
+function viewHistory(v, [id]) {
+  const r = Store.get(id);
+  if (!r) { location.hash = '#/'; return; }
+  App.setTitle('Historial', true);
+  // versiones de la más nueva (actual) a la más antigua
+  const vers = [{ ...snapshotOf(r), actual: true }, ...r.historial];
+  v.innerHTML = `<h2 class="rtitle" style="margin-top:0">${esc(r.titulo)}</h2>
+    <p class="muted small">Cada vez que guardas un cambio, la versión anterior se queda aquí. Toca una para ver qué cambió y volver a ella si salía mejor.</p>
+    <div class="timeline">${vers.map((ver, n) => {
+      const newer = vers[n - 1];
+      const older = vers[n + 1];
+      const changes = older ? diffRecipes(older, ver) : null;
+      return `<details class="ver ${ver.actual ? 'current' : ''}" ${n === 0 ? 'open' : ''}>
+        <summary><span class="dot"></span><div class="grow"><b>${ver.actual ? 'Versión actual' : 'Versión ' + (vers.length - n)}</b> <span class="muted small">· ${esc(fmtFecha(ver.fecha))}</span>
+          <div class="small">${esc(ver.nota || (older ? '' : 'Versión inicial'))}</div>
+          ${changes ? `<div class="muted small">${changes.length} ${changes.length === 1 ? 'cambio' : 'cambios'} respecto a la anterior</div>` : ''}</div></summary>
+        <div class="ver-body">
+          ${changes ? `<div class="small muted" style="margin-bottom:4px">Qué cambió en esta versión:</div>${diffHTML(changes)}` : '<p class="muted small">Primera versión guardada.</p>'}
+          ${!ver.actual ? `<div class="small muted" style="margin:10px 0 4px">Si vuelves a esta versión, la receta actual cambiaría así:</div>${diffHTML(diffRecipes(r, ver))}
+            <div class="row" style="margin-top:10px"><button class="btn secondary small" data-ver="${n}">Ver receta completa</button><button class="btn small" data-restore="${n}">↩ Volver a esta versión</button></div>
+            <div class="ver-full" id="full-${n}"></div>` : ''}
+        </div>
+      </details>`;
+    }).join('')}</div>`;
+  $$('[data-ver]', v).forEach((b) => b.onclick = () => {
+    const n = +b.dataset.ver, ver = normalizeRecipe({ ...vers[n], id: r.id }), box = $('#full-' + n, v);
+    box.innerHTML = box.innerHTML ? '' : `<div class="card" style="margin-top:10px"><b>Ingredientes (${fmtNum(ver.raciones)} raciones)</b><ul>${ver.ingredientes.map((i) => `<li>${esc(ingText(i, 1))}</li>`).join('')}</ul>
+      <b>Pasos</b><ol>${ver.pasos.map((p) => `<li>${esc(stepPlain(p.texto, ver, 1))}${p.segundos ? ` <i>(${fmtDur(p.segundos)})</i>` : ''}</li>`).join('')}</ol>${ver.notas ? `<b>Notas</b><p style="white-space:pre-wrap">${esc(ver.notas)}</p>` : ''}</div>`;
+  });
+  $$('[data-restore]', v).forEach((b) => b.onclick = async () => {
+    const ver = vers[+b.dataset.restore];
+    if (!confirm(`¿Volver a la versión del ${fmtFecha(ver.fecha)}? La actual también quedará guardada en el historial.`)) return;
+    const nr = { ...r };
+    VERSION_FIELDS.forEach((k) => (nr[k] = JSON.parse(JSON.stringify(ver[k] ?? r[k]))));
+    nr.notaCambio = `Vuelta a la versión del ${fmtFecha(ver.fecha)}`;
+    await Store.save(nr);
+    toast('Receta restaurada');
+    App.render();
+  });
+}
+
+/* ---------- Valorar y pedir consejo ---------- */
+function valHTML(val) {
+  return `<div class="val">
+    <div class="row"><span class="stars">${'★'.repeat(val.estrellas || 0)}<span class="off">${'★'.repeat(5 - (val.estrellas || 0))}</span></span><span class="muted small grow" style="text-align:right">${esc(fmtFecha(val.fecha))}</span></div>
+    ${val.sensaciones?.length ? `<div class="tags">${val.sensaciones.map((x) => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
+    ${val.comentario ? `<p class="small" style="margin:6px 0 0">${esc(val.comentario)}</p>` : ''}
+    ${val.diagnostico ? `<p class="small muted" style="margin:6px 0 0">💡 ${esc(val.diagnostico)}</p>` : ''}
+  </div>`;
+}
+function viewRate(v, [id]) {
+  const r = Store.get(id);
+  if (!r) { location.hash = '#/'; return; }
+  App.setTitle('¿Qué tal ha salido?', true);
+  const val = { fecha: new Date().toISOString(), estrellas: 0, sensaciones: [], comentario: '' };
+  v.innerHTML = `<h2 class="rtitle" style="margin-top:0">${esc(r.titulo)}</h2>
+    <div class="card stack">
+      <div class="star-pick" id="stars">${[1, 2, 3, 4, 5].map((n) => `<button data-s="${n}" aria-label="${n} estrellas">★</button>`).join('')}</div>
+      ${Object.entries(SENSACIONES).map(([g, list]) => `<div><div class="small muted" style="margin-bottom:6px">${g}</div><div class="chips wrap">${list.map((x) => `<button class="chip" data-sen="${esc(x)}">${esc(x)}</button>`).join('')}</div></div>`).join('')}
+      <label class="field"><span>¿Qué te ha parecido? Cuéntalo con tus palabras</span><textarea id="com" placeholder="La carne quedó algo seca y le faltaba un punto de sal…"></textarea></label>
+      <div class="row"><button class="btn secondary grow" id="save-only">Solo guardar</button><button class="btn grow" id="save-tips">Guardar y dar consejos</button></div>
+    </div>
+    <div id="tips"></div>`;
+  $$('#stars button', v).forEach((b) => b.onclick = () => {
+    val.estrellas = +b.dataset.s;
+    $$('#stars button', v).forEach((x) => x.classList.toggle('on', +x.dataset.s <= val.estrellas));
+  });
+  $$('[data-sen]', v).forEach((c) => c.onclick = () => {
+    const x = c.dataset.sen;
+    val.sensaciones = val.sensaciones.includes(x) ? val.sensaciones.filter((y) => y !== x) : [...val.sensaciones, x];
+    c.classList.toggle('on');
+  });
+  const store = async () => {
+    val.comentario = $('#com', v).value.trim();
+    const cur = Store.get(id);
+    cur.valoraciones = [val, ...cur.valoraciones.filter((x) => x.fecha !== val.fecha)];
+    if (!cur.probada) cur.probada = true;
+    await Store.save(cur, { version: false });
+  };
+  $('#save-only', v).onclick = async () => { await store(); toast('Valoración guardada'); location.replace('#/receta/' + id); };
+  $('#save-tips', v).onclick = async () => {
+    await store();
+    const box = $('#tips', v);
+    let tips, diag = '', ai = false;
+    if (Gemini.key()) {
+      box.innerHTML = '<div class="center" style="padding:20px"><div class="spinner"></div><p class="muted">Pensando cómo mejorarla…</p></div>';
+      try { const res = await Gemini.improve(Store.get(id), val); tips = res.sugerencias || []; diag = res.diagnostico || ''; ai = true; }
+      catch (e) { toast(e.message, null, 6000); }
+    }
+    if (!tips) tips = localTips(val.sensaciones);
+    if (diag) { val.diagnostico = diag; await store(); }
+    box.innerHTML = `<div class="section-title">Consejos para la próxima vez</div>
+      ${diag ? `<div class="card" style="margin-bottom:10px">💡 ${esc(diag)}</div>` : ''}
+      ${tips.length ? tips.map((t, n) => `<div class="card tip"><b>${esc(t.titulo)}</b><p class="small" style="margin:4px 0 8px">${esc(t.detalle)}</p>
+        ${ai ? `<button class="btn small secondary" data-apply="${n}">Aplicar a la receta</button><div id="prev-${n}"></div>` : ''}</div>`).join('')
+        : '<div class="card muted">Marca alguna sensación (soso, seco…) o escribe un comentario para recibir consejos.</div>'}
+      ${!ai ? `<p class="muted small">${Gemini.key() ? '' : 'Con la clave de Gemini (Ajustes) los consejos se adaptan a esta receta y se pueden aplicar con un toque.'}</p>` : ''}
+      <a class="btn secondary" style="width:100%;margin-top:8px" href="#/receta/${id}">Volver a la receta</a>`;
+    $$('[data-apply]', box).forEach((b) => b.onclick = async () => {
+      const n = +b.dataset.apply, t = tips[n], pv = $('#prev-' + n, box);
+      pv.innerHTML = '<div class="spinner" style="width:24px;height:24px"></div>';
+      try {
+        const cur = Store.get(id);
+        const data = normalizeRecipe(await Gemini.apply(cur, t));
+        const nr = { ...cur };
+        ['descripcion', 'raciones', 'tiempoTotalMin', 'ingredientes', 'pasos', 'notas'].forEach((k) => (nr[k] = data[k]));
+        nr.notaCambio = 'Consejo aplicado: ' + t.titulo;
+        const changes = diffRecipes(cur, nr);
+        pv.innerHTML = `<div class="small muted" style="margin:8px 0 4px">Así cambiaría la receta:</div>${diffHTML(changes)}
+          <div class="row" style="margin-top:8px"><button class="btn small secondary" data-no>Descartar</button><button class="btn small" data-yes>Guardar como nueva versión</button></div>`;
+        $('[data-no]', pv).onclick = () => (pv.innerHTML = '');
+        $('[data-yes]', pv).onclick = async () => { await Store.save(nr); pv.innerHTML = '<p class="small" style="color:var(--ok)">✓ Guardado. Si no te convence, vuelve atrás desde el historial.</p>'; b.remove(); };
+      } catch (e) { pv.innerHTML = `<p class="small" style="color:var(--danger)">${esc(e.message)}</p>`; }
+    });
+    box.scrollIntoView({ behavior: 'smooth' });
+  };
 }
 
 /* ---------- Temporizador libre ---------- */
