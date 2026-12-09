@@ -257,6 +257,7 @@ body.has-timerbar .actions-sticky { bottom: calc(var(--nav-h) + 66px); }
 .next-peek b { color: var(--text); }
 .done-card { text-align: center; padding: 30px 10px; }
 .done-card .big { font-size: 56px; }
+.chef { width: 140px; height: 140px; margin: 0 auto 8px; border-radius: 50%; background: var(--accent-soft); }
 
 /* Temporizadores */
 .timerbar {

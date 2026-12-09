@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <!-- jersey verde con cuello de cuadros -->
+  <path d="M28 200c4-34 30-52 72-52s68 18 72 52z" fill="#2f7a52"/>
+  <path d="M74 150l26 22 26-22-6-8H80z" fill="#eef2fb"/>
+  <path d="M78 146l22 20 22-20" fill="none" stroke="#4a63b5" stroke-width="3" stroke-dasharray="4 3"/>
+  <path d="M84 150l16 14 16-14" fill="none" stroke="#2a3f8f" stroke-width="2" stroke-dasharray="3 4"/>
+  <!-- cuello -->
+  <rect x="86" y="128" width="28" height="24" rx="8" fill="#e8b48f"/>
+  <!-- orejas -->
+  <ellipse cx="50" cy="104" rx="9" ry="13" fill="#e8b48f"/>
+  <ellipse cx="150" cy="104" rx="9" ry="13" fill="#e8b48f"/>
+  <!-- cara -->
+  <path d="M52 84c0-26 20-40 48-40s48 14 48 40v18c0 26-20 44-48 44s-48-18-48-44z" fill="#f1c19c"/>
+  <!-- barba de pocos días -->
+  <path d="M56 108c4 22 22 36 44 36s40-14 44-36c-6 12-20 24-44 24s-38-12-44-24z" fill="#c9a084" opacity=".55"/>
+  <!-- pelo rizado, entradas -->
+  <g fill="#6b5340">
+    <circle cx="56" cy="76" r="8"/><circle cx="54" cy="88" r="6"/>
+    <circle cx="144" cy="76" r="8"/><circle cx="146" cy="88" r="6"/>
+    <circle cx="62" cy="64" r="8"/><circle cx="138" cy="64" r="8"/>
+    <circle cx="72" cy="56" r="7"/><circle cx="128" cy="56" r="7"/>
+  </g>
+  <!-- gorro de cocinero -->
+  <path d="M60 52h80v-6c12-2 20-12 18-24-2-12-14-18-24-14-4-10-18-14-28-8-10-8-26-4-30 6-12-4-24 4-24 16 0 12 8 20 18 22z" fill="#ffffff" stroke="#dcd9c8" stroke-width="2"/>
+  <rect x="60" y="44" width="80" height="14" rx="4" fill="#ffffff" stroke="#dcd9c8" stroke-width="2"/>
+  <!-- cejas -->
+  <path d="M68 86q12-6 24 0" fill="none" stroke="#5a4535" stroke-width="4" stroke-linecap="round"/>
+  <path d="M108 86q12-6 24 0" fill="none" stroke="#5a4535" stroke-width="4" stroke-linecap="round"/>
+  <!-- gafas rectangulares grises -->
+  <rect x="62" y="91" width="34" height="22" rx="5" fill="#cfd8ff" fill-opacity=".35" stroke="#4b5260" stroke-width="5"/>
+  <rect x="104" y="91" width="34" height="22" rx="5" fill="#cfd8ff" fill-opacity=".35" stroke="#4b5260" stroke-width="5"/>
+  <path d="M96 99q4-3 8 0" fill="none" stroke="#4b5260" stroke-width="4"/>
+  <path d="M62 97l-10-2M138 97l10-2" stroke="#4b5260" stroke-width="4" stroke-linecap="round"/>
+  <!-- ojos sonrientes -->
+  <path d="M72 104q7-6 14 0" fill="none" stroke="#2b2b2b" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M114 104q7-6 14 0" fill="none" stroke="#2b2b2b" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- nariz -->
+  <path d="M100 106q-6 10-1 14 4 2 7 0" fill="none" stroke="#c98d6a" stroke-width="3" stroke-linecap="round"/>
+  <!-- mejillas -->
+  <ellipse cx="70" cy="120" rx="7" ry="4" fill="#e89a86" opacity=".5"/>
+  <ellipse cx="130" cy="120" rx="7" ry="4" fill="#e89a86" opacity=".5"/>
+  <!-- gran sonrisa -->
+  <path d="M76 124q24 22 48 0q-2 8-6 11q-18 12-36 0q-4-3-6-11z" fill="#8a3b33"/>
+  <path d="M79 125q21 8 42 0q-1 5-4 7q-17 4-34 0q-3-2-4-7z" fill="#ffffff"/>
+</svg>

@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -878,7 +878,7 @@ function viewList(v) {
     });
     const res = $('#results', v);
     if (!all.length) {
-      res.innerHTML = `<div class="empty"><div class="big">🍳</div><p>Aún no hay recetas.</p><a class="btn" href="#/nueva">Añadir la primera</a></div>`;
+      res.innerHTML = `<div class="empty"><img class="chef" src="chef.svg" alt="El cocinero"><p>Aún no hay recetas.</p><a class="btn" href="#/nueva">Añadir la primera</a></div>`;
       return;
     }
     if (!list.length) { res.innerHTML = `<div class="empty"><p>No hay recetas con ese filtro.</p></div>`; return; }
@@ -1242,7 +1242,7 @@ function viewCook(v) {
   if (Cook.active >= Cook.sessions.length) Cook.active = 0;
   Cook.save();
   if (!Cook.sessions.length) {
-    v.innerHTML = `<div class="empty"><div class="big">👩‍🍳</div><p>No hay ninguna receta en marcha.</p><p class="small">Abre una receta y pulsa <b>Empezar a cocinar</b>. Puedes tener hasta ${MAX_SESSIONS} a la vez.</p><a class="btn" href="#/">Ver recetas</a></div>`;
+    v.innerHTML = `<div class="empty"><img class="chef" src="chef.svg" alt="El cocinero"><p>No hay ninguna receta en marcha.</p><p class="small">Abre una receta y pulsa <b>Empezar a cocinar</b>. Puedes tener hasta ${MAX_SESSIONS} a la vez.</p><a class="btn" href="#/">Ver recetas</a></div>`;
     return;
   }
   const s = Cook.sessions[Cook.active];
@@ -1265,7 +1265,7 @@ function viewCook(v) {
       </ul></div>
       <div class="cook-nav"><button class="btn secondary" id="close">Cerrar</button><button class="btn btn-big" id="next">Empezar paso 1</button></div>`;
   } else if (s.step >= total) {
-    body = `<div class="cook-step done-card"><div class="big">🎉</div><h2>¡${esc(r.titulo)} terminada!</h2>
+    body = `<div class="cook-step done-card"><img class="chef" src="chef.svg" alt="El cocinero"><h2>¡${esc(r.titulo)} terminada!</h2>
       ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}</div>
       <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="close">Cerrar receta</button></div>`;
   } else {
