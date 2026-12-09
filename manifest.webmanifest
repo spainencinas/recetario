@@ -1,0 +1,26 @@
+{
+  "name": "Recetario",
+  "short_name": "Recetario",
+  "description": "Recetas de casa con paso a paso, calculadora y temporizadores",
+  "lang": "es",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#faf6f1",
+  "theme_color": "#b5532a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  },
+  "shortcuts": [
+    { "name": "Temporizador", "url": "./#/temporizador" },
+    { "name": "Añadir receta", "url": "./#/nueva" }
+  ]
+}

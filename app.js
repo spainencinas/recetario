@@ -1,0 +1,1500 @@
+'use strict';
+/* =====================================================================
+   Recetario — app web instalable (PWA)
+   - Recetas guardadas en una carpeta de OneDrive (compartida entre los dos)
+   - Paso a paso tipo Thermomix, calculadora de cantidades
+   - Temporizadores con alarma y varias recetas a la vez (hasta 4)
+   - Importar recetas desde una web, por voz o pegando texto (Gemini)
+   ===================================================================== */
+
+const APP_VERSION = '1.0.0';
+const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
+const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
+const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
+const GRAPH = 'https://graph.microsoft.com/v1.0';
+const BASE_URL = new URL('./', location.href).href;
+const MAX_SESSIONS = 4;
+const DEFAULT_MODEL = 'gemini-flash-latest';
+
+/* ---------------- Utilidades ---------------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ls = {
+  get(k, d = null) { try { const v = localStorage.getItem('rc_' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('rc_' + k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem('rc_' + k); } catch {} },
+};
+
+function toast(msg, action, ms = 3500) {
+  const t = $('#toast');
+  t.innerHTML = esc(msg) + (action ? ` <button>${esc(action.label)}</button>` : '');
+  t.hidden = false;
+  if (action) t.querySelector('button').onclick = () => { t.hidden = true; action.fn(); };
+  clearTimeout(toast._t);
+  if (ms) toast._t = setTimeout(() => (t.hidden = true), ms);
+}
+
+function parseNum(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  let s = String(v).trim().replace(',', '.');
+  const fr = { '¼': .25, '½': .5, '¾': .75, '⅓': 1 / 3, '⅔': 2 / 3 };
+  let extra = 0;
+  for (const [k, val] of Object.entries(fr)) if (s.includes(k)) { extra = val; s = s.replace(k, ''); }
+  const m = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (m) return +m[1] / +m[2] + extra;
+  const n = parseFloat(s || '0');
+  return isFinite(n) ? n + extra : null;
+}
+
+function fmtNum(x) {
+  if (x == null || x === '' || !isFinite(x)) return '';
+  x = +x;
+  if (x >= 100) return String(Math.round(x / 5) * 5);
+  if (x >= 10) return String(Math.round(x));
+  const whole = Math.floor(x), frac = x - whole;
+  const fr = [[0, ''], [0.25, '¼'], [1 / 3, '⅓'], [0.5, '½'], [2 / 3, '⅔'], [0.75, '¾'], [1, '']];
+  for (const [v, s] of fr) {
+    if (Math.abs(frac - v) < 0.04) {
+      const w = v === 1 ? whole + 1 : whole;
+      return (w ? String(w) : (s ? '' : '0')) + s;
+    }
+  }
+  return String(Math.round(x * 10) / 10).replace('.', ',');
+}
+
+function fmtTime(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  const p = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`;
+}
+function fmtDur(sec) {
+  if (!sec) return '';
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  if (h && m) return `${h} h ${m} min`;
+  if (h) return `${h} h`;
+  if (sec < 60) return `${sec} s`;
+  return `${m} min`;
+}
+
+/* ---------------- Modelo de receta ---------------- */
+function normalizeRecipe(r) {
+  r = r || {};
+  const out = {
+    id: r.id || uid(),
+    titulo: (r.titulo || 'Receta sin título').trim(),
+    descripcion: r.descripcion || '',
+    raciones: parseNum(r.raciones) || 4,
+    tiempoTotalMin: parseNum(r.tiempoTotalMin) || null,
+    etiquetas: Array.isArray(r.etiquetas) ? r.etiquetas.filter(Boolean) : [],
+    fuente: r.fuente || '',
+    probada: !!r.probada,
+    fotos: Array.isArray(r.fotos) ? r.fotos : [],
+    notas: r.notas || '',
+    ingredientes: [],
+    pasos: [],
+    creada: r.creada || new Date().toISOString(),
+    modificada: r.modificada || new Date().toISOString(),
+    autor: r.autor || '',
+  };
+  const usedIds = new Set();
+  (r.ingredientes || []).forEach((i, n) => {
+    let id = (i.id || 'i' + (n + 1)).toString();
+    while (usedIds.has(id)) id = id + 'x';
+    usedIds.add(id);
+    out.ingredientes.push({
+      id,
+      nombre: (i.nombre || '').trim(),
+      cantidad: parseNum(i.cantidad),
+      unidad: (i.unidad || '').trim(),
+      escalar: i.escalar !== false,
+      nota: i.nota || '',
+    });
+  });
+  (r.pasos || []).forEach((p) => {
+    if (typeof p === 'string') p = { texto: p };
+    const tm = p.thermomix && (p.thermomix.temperatura || p.thermomix.velocidad || p.thermomix.inverso)
+      ? { temperatura: String(p.thermomix.temperatura || ''), velocidad: String(p.thermomix.velocidad || ''), inverso: !!p.thermomix.inverso }
+      : null;
+    out.pasos.push({ texto: (p.texto || '').trim(), segundos: Math.round(parseNum(p.segundos) || 0), thermomix: tm });
+  });
+  // conservar marcas internas de sincronización
+  for (const k of ['_sync', '_remoteMod', '_deleted']) if (r[k] !== undefined) out[k] = r[k];
+  return out;
+}
+
+const COUNT_UNITS = /^(|ud|uds|unidad|unidades|diente|dientes|hoja|hojas|lata|latas|sobre|sobres|huevo|huevos|rebanada|rebanadas|rodaja|rodajas|pieza|piezas|ramita|ramitas)$/i;
+function ingQty(ing, factor) {
+  if (ing.cantidad == null) return null;
+  if (!ing.escalar || factor === 1) return ing.cantidad;
+  const q = ing.cantidad * factor;
+  // piezas (berenjenas, dientes de ajo, huevos…): redondear a medias unidades, mínimo media
+  if (COUNT_UNITS.test(ing.unidad || '')) return Math.max(0.5, Math.round(q * 2) / 2);
+  return q;
+}
+function ingText(ing, factor) {
+  const q = ingQty(ing, factor);
+  if (q == null || q === 0) return ing.nombre;
+  const unit = ing.unidad ? ing.unidad + ' de ' : '';
+  return `${fmtNum(q)} ${unit}${ing.nombre}`;
+}
+function stepHTML(text, recipe, factor) {
+  return esc(text).replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, id) => {
+    const ing = recipe.ingredientes.find((i) => i.id === id);
+    return ing ? `<span class="ingref">${esc(ingText(ing, factor))}</span>` : '';
+  });
+}
+function stepPlain(text, recipe, factor) {
+  return String(text).replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, id) => {
+    const ing = recipe.ingredientes.find((i) => i.id === id);
+    return ing ? ingText(ing, factor) : '';
+  });
+}
+function stepIngs(text, recipe) {
+  const ids = [...String(text).matchAll(/\{\{\s*([\w-]+)\s*\}\}/g)].map((m) => m[1]);
+  return ids.map((id) => recipe.ingredientes.find((i) => i.id === id)).filter(Boolean);
+}
+
+/* ---------------- Base de datos local (IndexedDB) ---------------- */
+const DB = {
+  _db: null,
+  open() {
+    if (this._db) return Promise.resolve(this._db);
+    return new Promise((res, rej) => {
+      const rq = indexedDB.open('recetario', 1);
+      rq.onupgradeneeded = () => {
+        const db = rq.result;
+        if (!db.objectStoreNames.contains('recetas')) db.createObjectStore('recetas', { keyPath: 'id' });
+        if (!db.objectStoreNames.contains('fotos')) db.createObjectStore('fotos');
+      };
+      rq.onsuccess = () => { this._db = rq.result; res(this._db); };
+      rq.onerror = () => rej(rq.error);
+    });
+  },
+  async tx(store, mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const t = db.transaction(store, mode);
+      const s = t.objectStore(store);
+      const rq = fn(s);
+      t.oncomplete = () => res(rq ? rq.result : undefined);
+      t.onerror = () => rej(t.error);
+    });
+  },
+  all(store) { return this.tx(store, 'readonly', (s) => s.getAll()); },
+  get(store, k) { return this.tx(store, 'readonly', (s) => s.get(k)); },
+  put(store, v, k) { return this.tx(store, 'readwrite', (s) => (k === undefined ? s.put(v) : s.put(v, k))); },
+  del(store, k) { return this.tx(store, 'readwrite', (s) => s.delete(k)); },
+};
+
+const Store = {
+  list: [],
+  async load() {
+    this.list = (await DB.all('recetas')).filter((r) => !r._deleted);
+    this.list.sort((a, b) => a.titulo.localeCompare(b.titulo, 'es'));
+  },
+  get(id) { return this.list.find((r) => r.id === id); },
+  async save(r, { dirty = true } = {}) {
+    r = normalizeRecipe(r);
+    if (dirty) { r.modificada = new Date().toISOString(); r._sync = 'dirty'; }
+    await DB.put('recetas', r);
+    await this.load();
+    if (dirty) Sync.soon();
+    return r;
+  },
+  async remove(id) {
+    const r = await DB.get('recetas', id);
+    if (!r) return;
+    if (r._remoteMod) { r._deleted = true; r._sync = 'dirty'; await DB.put('recetas', r); Sync.soon(); }
+    else await DB.del('recetas', id);
+    await this.load();
+  },
+};
+
+/* ---------------- Fotos ---------------- */
+const Fotos = {
+  urls: new Map(),
+  async addFile(file) {
+    const blob = await resizeImage(file, 1600, 0.82);
+    const name = uid() + '.jpg';
+    await DB.put('fotos', { blob, uploaded: false }, name);
+    return name;
+  },
+  async url(name) {
+    if (this.urls.has(name)) return this.urls.get(name);
+    let rec = await DB.get('fotos', name);
+    if (!rec && Auth.connected() && Folder.get()) {
+      try {
+        const blob = await OneDrive.downloadFoto(name);
+        rec = { blob, uploaded: true };
+        await DB.put('fotos', rec, name);
+      } catch (e) { return null; }
+    }
+    if (!rec) return null;
+    const u = URL.createObjectURL(rec.blob);
+    this.urls.set(name, u);
+    return u;
+  },
+  // Rellena las imágenes con data-foto una vez pintada la vista
+  hydrate(root = document) {
+    $$('[data-foto]', root).forEach(async (el) => {
+      const u = await this.url(el.dataset.foto);
+      if (!u) return;
+      if (el.tagName === 'IMG') el.src = u;
+      else el.style.backgroundImage = `url("${u}")`;
+      if (el.dataset.emoji !== undefined) el.textContent = '';
+    });
+  },
+};
+
+function resizeImage(file, max, quality) {
+  return new Promise((res, rej) => {
+    const img = new Image();
+    const u = URL.createObjectURL(file);
+    img.onload = () => {
+      let { width: w, height: h } = img;
+      const k = Math.min(1, max / Math.max(w, h));
+      w = Math.round(w * k); h = Math.round(h * k);
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      c.getContext('2d').drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(u);
+      c.toBlob((b) => (b ? res(b) : rej(new Error('No se pudo procesar la foto'))), 'image/jpeg', quality);
+    };
+    img.onerror = () => rej(new Error('No se pudo leer la foto'));
+    img.src = u;
+  });
+}
+
+/* ---------------- Inicio de sesión Microsoft (OAuth PKCE) ---------------- */
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function randStr(n) { const a = new Uint8Array(n); crypto.getRandomValues(a); return b64url(a); }
+
+const Auth = {
+  tokens() { return ls.get('ms_tokens'); },
+  connected() { return !!this.tokens(); },
+  async login() {
+    const verifier = randStr(48);
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const state = randStr(12);
+    ls.set('pkce', { verifier, state, back: location.hash || '#/ajustes' });
+    const p = new URLSearchParams({
+      client_id: CLIENT_ID, response_type: 'code', redirect_uri: BASE_URL, response_mode: 'query',
+      scope: SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256',
+    });
+    if (!this.tokens()) p.set('prompt', 'select_account');
+    location.href = `${AUTHORITY}/authorize?${p}`;
+  },
+  async handleRedirect() {
+    const q = new URLSearchParams(location.search);
+    if (!q.has('code') && !q.has('error')) return false;
+    const pk = ls.get('pkce');
+    ls.del('pkce');
+    history.replaceState(null, '', BASE_URL + (pk?.back || '#/ajustes'));
+    if (q.has('error')) { toast('Microsoft: ' + (q.get('error_description') || q.get('error')), null, 8000); return true; }
+    if (!pk || pk.state !== q.get('state')) { toast('El inicio de sesión no coincide; inténtalo de nuevo.'); return true; }
+    try {
+      await this._token({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: BASE_URL, code_verifier: pk.verifier });
+      try { const me = await gjson('/me'); ls.set('ms_user', me.mail || me.userPrincipalName || me.displayName); } catch {}
+      toast('Conectado a OneDrive');
+    } catch (e) { toast('No se pudo iniciar sesión: ' + e.message, null, 8000); }
+    return true;
+  },
+  async _token(params) {
+    const body = new URLSearchParams({ client_id: CLIENT_ID, scope: SCOPES, ...params });
+    const r = await fetch(`${AUTHORITY}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error_description?.split('\r\n')[0] || j.error || r.status);
+    const old = this.tokens() || {};
+    ls.set('ms_tokens', { access: j.access_token, refresh: j.refresh_token || old.refresh, exp: Date.now() + (j.expires_in - 120) * 1000 });
+    return j.access_token;
+  },
+  _refreshing: null,
+  async getToken(force = false) {
+    const t = this.tokens();
+    if (!t) throw new NeedLogin();
+    if (!force && t.access && Date.now() < t.exp) return t.access;
+    if (!t.refresh) throw new NeedLogin();
+    if (!this._refreshing) {
+      this._refreshing = this._token({ grant_type: 'refresh_token', refresh_token: t.refresh })
+        .catch((e) => { ls.set('ms_tokens', { ...t, access: null, exp: 0, expired: true }); throw new NeedLogin(e.message); })
+        .finally(() => (this._refreshing = null));
+    }
+    return this._refreshing;
+  },
+  logout() { ls.del('ms_tokens'); ls.del('ms_user'); },
+};
+class NeedLogin extends Error { constructor(m) { super(m || 'Hay que volver a conectar OneDrive'); this.needLogin = true; } }
+
+async function graph(path, opts = {}, retry = true) {
+  const token = await Auth.getToken();
+  const r = await fetch(path.startsWith('http') ? path : GRAPH + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (r.status === 401 && retry) { await Auth.getToken(true); return graph(path, opts, false); }
+  if (!r.ok) {
+    let msg = r.status + '';
+    try { const j = await r.json(); msg = j.error?.message || msg; } catch {}
+    const e = new Error(msg); e.status = r.status; throw e;
+  }
+  return r;
+}
+const gjson = async (p, o) => (await graph(p, o)).json();
+
+/* ---------------- Carpeta de OneDrive ---------------- */
+const Folder = {
+  get() { return ls.get('folder'); },
+  set(f) { ls.set('folder', f); },
+  path() { const f = this.get(); return `/drives/${f.driveId}/items/${f.id}`; },
+  async fromLink(link) {
+    const enc = 'u!' + btoa(unescape(encodeURIComponent(link.trim()))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
+    const it = await gjson(`/shares/${enc}/driveItem`);
+    const ref = it.remoteItem || it;
+    const driveId = ref.parentReference?.driveId || it.parentReference?.driveId;
+    if (!it.folder && !ref.folder) throw new Error('El enlace no es de una carpeta');
+    const f = { driveId, id: ref.id || it.id, name: it.name, link: link.trim(), own: false };
+    this.set(f);
+    return f;
+  },
+  async createOwn() {
+    let it;
+    try { it = await gjson('/me/drive/root:/Recetario'); }
+    catch (e) {
+      if (e.status !== 404) throw e;
+      it = await gjson('/me/drive/root/children', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Recetario', folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }),
+      });
+    }
+    const f = { driveId: it.parentReference.driveId, id: it.id, name: it.name, own: true };
+    this.set(f);
+    return f;
+  },
+  async shareLink() {
+    const j = await gjson(this.path() + '/createLink', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'edit', scope: 'anonymous' }),
+    });
+    const f = this.get(); f.link = j.link.webUrl; this.set(f);
+    return f.link;
+  },
+};
+
+const OneDrive = {
+  async listJson() {
+    const out = [];
+    let url = Folder.path() + '/children?$top=200';
+    while (url) {
+      const j = await gjson(url);
+      for (const it of j.value) if (it.file && /^receta-.+\.json$/.test(it.name)) out.push(it);
+      url = j['@odata.nextLink'] || null;
+    }
+    return out;
+  },
+  async download(it) {
+    const u = it['@microsoft.graph.downloadUrl'];
+    const r = u ? await fetch(u) : await graph(`/drives/${Folder.get().driveId}/items/${it.id}/content`);
+    if (!r.ok) throw new Error('Descarga fallida');
+    return r.json();
+  },
+  async put(name, body, type) {
+    return gjson(`${Folder.path()}:/${encodeURIComponent(name)}:/content`, { method: 'PUT', headers: { 'Content-Type': type }, body });
+  },
+  async remove(name) {
+    try { await graph(`${Folder.path()}:/${encodeURIComponent(name)}`, { method: 'DELETE' }); }
+    catch (e) { if (e.status !== 404) throw e; }
+  },
+  async ensureFotos() {
+    if (ls.get('fotos_ok_' + Folder.get().id)) return;
+    try {
+      await gjson(Folder.path() + '/children', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'fotos', folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }),
+      });
+    } catch (e) { if (e.status !== 409) throw e; }
+    ls.set('fotos_ok_' + Folder.get().id, true);
+  },
+  async uploadFoto(name, blob) {
+    await this.ensureFotos();
+    return this.put('fotos/' + name, blob, 'image/jpeg');
+  },
+  async downloadFoto(name) {
+    const it = await gjson(`${Folder.path()}:/fotos/${encodeURIComponent(name)}`);
+    const r = await fetch(it['@microsoft.graph.downloadUrl']);
+    if (!r.ok) throw new Error('Foto no disponible');
+    return r.blob();
+  },
+};
+
+/* ---------------- Sincronización ---------------- */
+const Sync = {
+  busy: false,
+  again: false,
+  state: 'off',
+  setState(s, msg) {
+    this.state = s;
+    const d = $('#sync-dot');
+    d.className = 'sync-dot ' + (s === 'ok' ? 'ok' : s === 'busy' ? 'busy' : s === 'error' ? 'error' : '');
+    d.title = msg || '';
+  },
+  soon() { clearTimeout(this._t); this._t = setTimeout(() => this.run(), 800); },
+  async run({ quiet = true } = {}) {
+    if (!Auth.connected() || !Folder.get()) { this.setState('off', 'Sin OneDrive: recetas solo en este móvil'); return; }
+    if (!navigator.onLine) { this.setState('off', 'Sin conexión'); return; }
+    if (this.busy) { this.again = true; return; }
+    this.busy = true;
+    this.setState('busy', 'Sincronizando…');
+    let changed = false;
+    try {
+      const remote = await OneDrive.listJson();
+      const byId = new Map(remote.map((it) => [it.name.slice(7, -5), it]));
+      const local = await DB.all('recetas');
+      const localById = new Map(local.map((r) => [r.id, r]));
+
+      // 1) Bajar lo nuevo o cambiado en OneDrive
+      for (const [id, it] of byId) {
+        const l = localById.get(id);
+        if (l && l._sync === 'dirty') continue;
+        if (!l || l._remoteMod !== it.lastModifiedDateTime) {
+          const data = normalizeRecipe(await OneDrive.download(it));
+          data.id = id; data._sync = 'ok'; data._remoteMod = it.lastModifiedDateTime;
+          await DB.put('recetas', data);
+          changed = true;
+        }
+      }
+      // 2) Subir cambios locales y borrar lo eliminado
+      for (const r of local) {
+        const it = byId.get(r.id);
+        if (r._deleted) {
+          await OneDrive.remove(`receta-${r.id}.json`);
+          await DB.del('recetas', r.id);
+          changed = true;
+          continue;
+        }
+        if (r._sync === 'dirty') {
+          for (const f of r.fotos) {
+            const rec = await DB.get('fotos', f);
+            if (rec && !rec.uploaded) { await OneDrive.uploadFoto(f, rec.blob); rec.uploaded = true; await DB.put('fotos', rec, f); }
+          }
+          const { _sync, _remoteMod, _deleted, ...clean } = r;
+          const res = await OneDrive.put(`receta-${r.id}.json`, JSON.stringify(clean, null, 1), 'application/json');
+          r._sync = 'ok'; r._remoteMod = res.lastModifiedDateTime;
+          await DB.put('recetas', r);
+        } else if (!it && r._remoteMod) {
+          // borrada desde el otro móvil
+          await DB.del('recetas', r.id);
+          changed = true;
+        }
+      }
+      ls.set('last_sync', Date.now());
+      this.setState('ok', 'Sincronizado con OneDrive');
+      $('#banner').hidden = true;
+    } catch (e) {
+      console.error(e);
+      if (e.needLogin) showBanner('La sesión de OneDrive ha caducado.', 'Reconectar', () => Auth.login());
+      this.setState('error', e.message);
+      if (!quiet) toast('Error al sincronizar: ' + e.message, null, 6000);
+    } finally {
+      this.busy = false;
+      if (changed) { await Store.load(); App.refresh(); }
+      if (this.again) { this.again = false; this.soon(); }
+    }
+  },
+};
+
+function showBanner(text, btn, fn) {
+  const b = $('#banner');
+  b.innerHTML = `<span>${esc(text)}</span>` + (btn ? `<button class="btn small">${esc(btn)}</button>` : '');
+  b.hidden = false;
+  if (btn) b.querySelector('button').onclick = fn;
+}
+
+/* ---------------- Gemini (IA) ---------------- */
+const RECIPE_PROMPT = `Eres un asistente de cocina. Convierte la información en una receta estructurada en español de España.
+Devuelve SOLO un objeto JSON válido (sin texto adicional ni bloques de código) con esta forma:
+{
+ "titulo": "string",
+ "descripcion": "frase corta",
+ "raciones": número,
+ "tiempoTotalMin": número o null,
+ "etiquetas": ["ej. carne", "horno", "thermomix"],
+ "fuente": "url si la hay",
+ "ingredientes": [
+   {"id": "i1", "nombre": "pimienta negra molida", "cantidad": 3, "unidad": "cucharadas", "escalar": true, "nota": ""}
+ ],
+ "pasos": [
+   {"texto": "Añade {{i1}} y {{i2}} a la sartén y pon a calentar.", "segundos": 0, "thermomix": null},
+   {"texto": "Tritura.", "segundos": 30, "thermomix": {"temperatura": "", "velocidad": "5", "inverso": false}}
+ ],
+ "notas": "consejos, variantes o conservación"
+}
+Reglas:
+- Ingredientes con id i1, i2, i3… en orden de uso. "cantidad" es número (usa decimales: media = 0.5) o null si no se indica (p. ej. "sal al gusto"). Unidades cortas: g, kg, ml, l, cucharadas, cucharaditas, unidades vacías para piezas (p. ej. 3 berenjenas → cantidad 3, unidad "").
+- "escalar": false solo para cosas que no deben multiplicarse (sal al gusto, una hoja de laurel decorativa…).
+- Cada paso debe ser una instrucción concreta y corta que diga qué echar y qué hacer en ese momento. Cuando un paso use un ingrediente, escríbelo como {{id}} dentro del texto (se sustituirá por la cantidad calculada). Cada ingrediente debe aparecer en al menos un paso.
+- "segundos": duración del paso si hay cocción, reposo, horneado, batido, etc. (hora y media = 5400). 0 si no hay tiempo.
+- "thermomix": solo si el paso es en Thermomix o robot de cocina; temperatura como "100°C" o "Varoma", velocidad como "1", "5", "Cuchara" o "Turbo"; "inverso": true si es giro a la izquierda. Si no, null.
+- Separa los reposos, enfriados o marinados en pasos propios con sus segundos.
+- No inventes datos que contradigan la fuente; si falta algo razonable, pon un valor prudente.`;
+
+const Gemini = {
+  key() { return ls.get('gemini_key', ''); },
+  model() { return ls.get('gemini_model', '') || DEFAULT_MODEL; },
+  async call(parts, { urlTool = false } = {}) {
+    const key = this.key();
+    if (!key) throw new Error('Falta la clave de Gemini. Ponla en Ajustes.');
+    const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2 } };
+    if (urlTool) body.tools = [{ url_context: {} }];
+    else body.generationConfig.responseMimeType = 'application/json';
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model())}:generateContent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const m = j.error?.message || r.status;
+      if (r.status === 429) throw new Error('Gemini: se ha alcanzado el límite gratuito por ahora. Prueba en un minuto.');
+      if (r.status === 404) throw new Error(`Gemini: el modelo "${this.model()}" no existe. Cámbialo en Ajustes.`);
+      throw new Error('Gemini: ' + m);
+    }
+    const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+    return extractJSON(text);
+  },
+  async fromUrl(url) {
+    return this.call([{ text: RECIPE_PROMPT + `\n\nLee la receta de esta página web y conviértela: ${url}\nPon "fuente": "${url}".` }], { urlTool: true });
+  },
+  async fromText(text) {
+    return this.call([{ text: RECIPE_PROMPT + '\n\nTexto o dictado de la receta:\n' + text }]);
+  },
+  async fromAudio(base64, mime) {
+    return this.call([
+      { text: RECIPE_PROMPT + '\n\nEl audio adjunto es una persona contando cómo prepara la receta paso a paso, quizá mientras cocina. Escúchalo entero y conviértelo en la receta.' },
+      { inline_data: { mime_type: mime, data: base64 } },
+    ]);
+  },
+};
+function extractJSON(text) {
+  let t = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  const a = t.indexOf('{'), b = t.lastIndexOf('}');
+  if (a < 0 || b < 0) throw new Error('La IA no devolvió una receta. Prueba otra vez o pega el texto.');
+  return JSON.parse(t.slice(a, b + 1));
+}
+
+/* ---------------- Grabación de voz → WAV ---------------- */
+const Recorder = {
+  rec: null, chunks: [], stream: null, started: 0,
+  async start() {
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    this.chunks = [];
+    this.rec = new MediaRecorder(this.stream);
+    this.rec.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
+    this.rec.start(1000);
+    this.started = Date.now();
+  },
+  stop() {
+    return new Promise((res) => {
+      this.rec.onstop = () => {
+        this.stream.getTracks().forEach((t) => t.stop());
+        res(new Blob(this.chunks, { type: this.rec.mimeType || 'audio/webm' }));
+      };
+      this.rec.stop();
+    });
+  },
+};
+async function blobToWavBase64(blob) {
+  const buf = await blob.arrayBuffer();
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const audio = await ctx.decodeAudioData(buf);
+  ctx.close();
+  const rate = 16000;
+  const off = new OfflineAudioContext(1, Math.ceil(audio.duration * rate), rate);
+  const src = off.createBufferSource(); src.buffer = audio; src.connect(off.destination); src.start();
+  const data = (await off.startRendering()).getChannelData(0);
+  const out = new DataView(new ArrayBuffer(44 + data.length * 2));
+  const w = (o, s) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); out.setUint32(4, 36 + data.length * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  w(36, 'data'); out.setUint32(40, data.length * 2, true);
+  for (let i = 0; i < data.length; i++) { const s = Math.max(-1, Math.min(1, data[i])); out.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return blobToBase64(new Blob([out], { type: 'audio/wav' }));
+}
+function blobToBase64(blob) {
+  return new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
+}
+
+/* ---------------- Temporizadores y alarma ---------------- */
+const Timers = {
+  list: ls.get('timers', []),
+  save() { ls.set('timers', this.list); },
+  left(t) { return t.paused ? t.remaining : Math.max(0, Math.ceil((t.end - Date.now()) / 1000)); },
+  start(seconds, label, extra = {}) {
+    Alarm.unlock();
+    askNotify();
+    const t = { id: uid(), label, dur: seconds, end: Date.now() + seconds * 1000, paused: false, remaining: seconds, done: false, ...extra };
+    this.list.push(t); this.save(); this.render(); WakeLock.update();
+    return t;
+  },
+  find(rid, step) { return this.list.find((t) => t.rid === rid && t.step === step); },
+  toggle(id) {
+    const t = this.list.find((x) => x.id === id); if (!t || t.done) return;
+    if (t.paused) { t.end = Date.now() + t.remaining * 1000; t.paused = false; }
+    else { t.remaining = this.left(t); t.paused = true; }
+    this.save(); this.render();
+  },
+  add(id, sec) {
+    const t = this.list.find((x) => x.id === id); if (!t) return;
+    if (t.done) { t.done = false; t.paused = false; t.end = Date.now() + sec * 1000; }
+    else if (t.paused) t.remaining += sec; else t.end += sec * 1000;
+    t.dur += sec; this.save(); this.render();
+  },
+  remove(id) { this.list = this.list.filter((x) => x.id !== id); this.save(); this.render(); WakeLock.update(); },
+  tick() {
+    let fired = [];
+    for (const t of this.list) {
+      if (!t.done && !t.paused && this.left(t) <= 0) { t.done = true; fired.push(t); }
+    }
+    if (fired.length) { this.save(); Alarm.fire(fired); }
+    // actualizar relojes visibles
+    $$('[data-clock]').forEach((el) => {
+      const t = this.list.find((x) => x.id === el.dataset.clock);
+      if (t) el.textContent = t.done ? '¡Listo!' : fmtTime(this.left(t));
+    });
+    if (fired.length) { this.render(); App.refresh(true); }
+  },
+  render() {
+    const bar = $('#timerbar');
+    if (!this.list.length) { bar.hidden = true; document.body.classList.remove('has-timerbar'); return; }
+    bar.hidden = false; document.body.classList.add('has-timerbar');
+    bar.innerHTML = this.list.map((t) => `
+      <button class="tchip ${t.done ? 'done' : ''} ${t.paused ? 'paused' : ''}" data-go="${t.rid ? 'cocina' : 'temporizador'}" data-rid="${esc(t.rid || '')}">
+        <span>${esc(t.label)}</span><b data-clock="${t.id}">${t.done ? '¡Listo!' : fmtTime(this.left(t))}</b>
+      </button>`).join('');
+    $$('.tchip', bar).forEach((b) => b.onclick = () => {
+      if (b.dataset.rid) { const i = Cook.sessions.findIndex((s) => s.rid === b.dataset.rid); if (i >= 0) Cook.setActive(i); }
+      location.hash = '#/' + b.dataset.go;
+    });
+  },
+};
+
+const Alarm = {
+  ctx: null, loop: null, active: [],
+  unlock() {
+    try {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+    } catch {}
+  },
+  beep() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    [0, 0.25, 0.5].forEach((d) => {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = 'square'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, now + d);
+      g.gain.exponentialRampToValueAtTime(0.4, now + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + d + 0.2);
+      o.connect(g).connect(this.ctx.destination);
+      o.start(now + d); o.stop(now + d + 0.22);
+    });
+  },
+  fire(timers) {
+    this.active.push(...timers);
+    const names = this.active.map((t) => t.label + (t.sub ? ' · ' + t.sub : ''));
+    $('#alarm-text').textContent = names.join('\n');
+    $('#alarm').hidden = false;
+    this.unlock();
+    clearInterval(this.loop);
+    const ring = () => { this.beep(); try { navigator.vibrate?.([400, 200, 400]); } catch {} };
+    ring(); this.loop = setInterval(ring, 1400);
+    notify('⏰ ¡Tiempo!', names.join(' · '));
+  },
+  stop() {
+    clearInterval(this.loop); this.loop = null;
+    try { navigator.vibrate?.(0); } catch {}
+    $('#alarm').hidden = true;
+    const ids = new Set(this.active.map((t) => t.id));
+    this.active = [];
+    Timers.list = Timers.list.filter((t) => !(ids.has(t.id) && t.done));
+    Timers.save(); Timers.render(); WakeLock.update(); App.refresh(true);
+  },
+};
+
+function askNotify() {
+  if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+}
+async function notify(title, body) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker?.getRegistration();
+    const opts = { body, tag: 'recetario-timer', renotify: true, requireInteraction: true, vibrate: [400, 200, 400, 200, 400], icon: 'icon-192.png', badge: 'icon-192.png' };
+    if (reg) reg.showNotification(title, opts); else new Notification(title, opts);
+  } catch {}
+}
+
+const WakeLock = {
+  lock: null, want: false,
+  async update() {
+    this.want = App.route === 'cocina' || App.route === 'temporizador' || Timers.list.some((t) => !t.done && !t.paused);
+    try {
+      if (this.want && !this.lock && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+        this.lock = await navigator.wakeLock.request('screen');
+        this.lock.addEventListener('release', () => (this.lock = null));
+      } else if (!this.want && this.lock) { await this.lock.release(); this.lock = null; }
+    } catch {}
+  },
+};
+
+/* ---------------- Sesiones de cocina (varias recetas a la vez) ---------------- */
+const Cook = {
+  sessions: ls.get('sessions', []),
+  active: ls.get('session_active', 0),
+  save() { ls.set('sessions', this.sessions); ls.set('session_active', this.active); updateCookCount(); },
+  setActive(i) { this.active = i; this.save(); },
+  start(rid, factor) {
+    let i = this.sessions.findIndex((s) => s.rid === rid);
+    if (i < 0) {
+      if (this.sessions.length >= MAX_SESSIONS) { toast(`Ya tienes ${MAX_SESSIONS} recetas en marcha. Cierra una antes.`); return false; }
+      this.sessions.push({ rid, step: -1, factor, checked: [] });
+      i = this.sessions.length - 1;
+    } else this.sessions[i].factor = factor;
+    this.setActive(i);
+    location.hash = '#/cocina';
+    return true;
+  },
+  close(i) {
+    const s = this.sessions[i];
+    Timers.list.filter((t) => t.rid === s.rid).forEach((t) => Timers.remove(t.id));
+    this.sessions.splice(i, 1);
+    if (this.active >= this.sessions.length) this.active = Math.max(0, this.sessions.length - 1);
+    this.save();
+  },
+};
+function updateCookCount() {
+  const b = $('#cook-count');
+  b.hidden = !Cook.sessions.length;
+  b.textContent = Cook.sessions.length;
+}
+
+/* =====================================================================
+   VISTAS
+   ===================================================================== */
+const ICON = {
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  print: '<svg viewBox="0 0 24 24"><path d="M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z"/></svg>',
+  pot: '<svg viewBox="0 0 24 24"><path d="M5 11h14v6a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3z"/><path d="M3 11h18"/></svg>',
+  mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  text: '<svg viewBox="0 0 24 24"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></svg>',
+  pen: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+  cam: '<svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+};
+
+const App = {
+  route: '', params: [], factors: {}, filter: ls.get('filter', 'todas'), query: '', draft: null,
+  async start() {
+    $('#btn-settings').onclick = () => (location.hash = '#/ajustes');
+    $('#btn-back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
+    $('#alarm-stop').onclick = () => Alarm.stop();
+    window.addEventListener('hashchange', () => this.render());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') { Timers.tick(); WakeLock.update(); Sync.soon(); swCheck(); }
+    });
+    window.addEventListener('online', () => Sync.soon());
+
+    await Auth.handleRedirect();
+    await Store.load();
+    this.handleShare();
+    Timers.render(); updateCookCount();
+    setInterval(() => Timers.tick(), 500);
+    this.render();
+    if (!Auth.connected() || !Folder.get()) {
+      if (!ls.get('hide_od_banner')) showBanner('Conecta OneDrive para guardar y compartir las recetas.', 'Conectar', () => (location.hash = '#/ajustes'));
+      Sync.setState('off', 'Sin OneDrive');
+    } else Sync.run();
+  },
+  handleShare() {
+    const q = new URLSearchParams(location.search);
+    const raw = q.get('url') || q.get('text') || '';
+    const m = raw.match(/https?:\/\/\S+/);
+    if (m) { history.replaceState(null, '', BASE_URL + '#/nueva/url'); this.sharedUrl = m[0]; }
+  },
+  setTitle(t, back) { $('#title').textContent = t; $('#btn-back').hidden = !back; document.title = t === 'Recetario' ? t : t + ' · Recetario'; },
+  refresh(soft) {
+    // repinta la vista actual salvo si se está editando
+    if (['editar', 'nueva'].includes(this.route)) return;
+    if (soft && this.route !== 'cocina' && this.route !== 'temporizador') return;
+    this.render(true);
+  },
+  render(keepScroll) {
+    const y = window.scrollY;
+    const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
+    this.route = parts[0] || 'lista';
+    this.params = parts.slice(1);
+    const v = $('#view');
+    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === (this.route === 'receta' || this.route === 'editar' ? 'lista' : this.route)));
+    const fn = {
+      lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
+      temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint,
+    }[this.route] || viewList;
+    v.innerHTML = '';
+    fn(v, this.params);
+    Fotos.hydrate(v);
+    WakeLock.update();
+    if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
+  },
+};
+
+/* ---------- Lista ---------- */
+function viewList(v) {
+  App.setTitle('Recetario', false);
+  const all = Store.list;
+  const tags = [...new Set(all.flatMap((r) => r.etiquetas))].sort((a, b) => a.localeCompare(b, 'es')).slice(0, 20);
+  v.innerHTML = `
+    <div class="search">${ICON.search}<input id="q" type="search" placeholder="Buscar receta o ingrediente" value="${esc(App.query)}"></div>
+    <div class="chips" id="chips">
+      ${[['todas', 'Todas'], ['probadas', '✓ Probadas'], ['pendientes', 'Por probar']].map(([k, l]) => `<button class="chip ${App.filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}
+      ${tags.map((t) => `<button class="chip ${App.filter === 'tag:' + t ? 'on' : ''}" data-f="tag:${esc(t)}">${esc(t)}</button>`).join('')}
+    </div>
+    <div id="results"></div>`;
+  const draw = () => {
+    const q = App.query.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+    const norm = (s) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');
+    let list = all.filter((r) => {
+      if (App.filter === 'probadas' && !r.probada) return false;
+      if (App.filter === 'pendientes' && r.probada) return false;
+      if (App.filter.startsWith('tag:') && !r.etiquetas.includes(App.filter.slice(4))) return false;
+      if (!q) return true;
+      return norm(r.titulo).includes(q) || r.ingredientes.some((i) => norm(i.nombre).includes(q)) || r.etiquetas.some((t) => norm(t).includes(q));
+    });
+    const res = $('#results', v);
+    if (!all.length) {
+      res.innerHTML = `<div class="empty"><div class="big">🍳</div><p>Aún no hay recetas.</p><a class="btn" href="#/nueva">Añadir la primera</a></div>`;
+      return;
+    }
+    if (!list.length) { res.innerHTML = `<div class="empty"><p>No hay recetas con ese filtro.</p></div>`; return; }
+    res.innerHTML = `<div class="grid">${list.map((r) => `
+      <a class="rcard" href="#/receta/${r.id}">
+        <div class="ph" ${r.fotos[0] ? `data-foto="${esc(r.fotos[0])}" data-emoji` : ''}>🍲</div>
+        <div class="body">
+          <h3>${esc(r.titulo)}</h3>
+          <span class="badge ${r.probada ? 'ok' : 'todo'}">${r.probada ? '✓ Probada' : 'Por probar'}</span>
+          ${r.tiempoTotalMin ? `<span class="muted small"> · ${fmtDur(r.tiempoTotalMin * 60)}</span>` : ''}
+        </div>
+      </a>`).join('')}</div>`;
+    Fotos.hydrate(res);
+  };
+  $('#q', v).oninput = (e) => { App.query = e.target.value; draw(); };
+  $$('.chip', v).forEach((c) => c.onclick = () => {
+    App.filter = c.dataset.f; ls.set('filter', App.filter);
+    $$('.chip', v).forEach((x) => x.classList.toggle('on', x === c)); draw();
+  });
+  draw();
+}
+
+/* ---------- Detalle con calculadora ---------- */
+function viewRecipe(v, [id]) {
+  const r = Store.get(id);
+  if (!r) { v.innerHTML = '<div class="empty">Receta no encontrada.</div>'; App.setTitle('Receta', true); return; }
+  App.setTitle(r.titulo, true);
+  let factor = App.factors[id] || 1;
+
+  const draw = () => {
+    const changed = Math.abs(factor - 1) > 0.001;
+    v.innerHTML = `
+      ${r.fotos.length ? `<div class="hero"><div class="gallery">${r.fotos.map((f) => `<img data-foto="${esc(f)}" alt="">`).join('')}</div>${r.fotos.length > 1 ? `<span class="count">${r.fotos.length} fotos</span>` : ''}</div>` : ''}
+      <h2 class="rtitle">${esc(r.titulo)}</h2>
+      ${r.descripcion ? `<p class="muted" style="margin:0 0 6px">${esc(r.descripcion)}</p>` : ''}
+      <div class="meta">
+        ${r.tiempoTotalMin ? `<span>⏱ ${fmtDur(r.tiempoTotalMin * 60)}</span>` : ''}
+        <span>👥 ${fmtNum(r.raciones * factor)} raciones</span>
+        <span>${r.pasos.length} pasos</span>
+        ${r.fuente ? `<a href="${esc(r.fuente)}" target="_blank" rel="noopener">Ver original</a>` : ''}
+      </div>
+      <div class="tried ${r.probada ? 'on' : ''}" id="tried">
+        <div class="box">${r.probada ? ICON.check : ''}</div>
+        <div><b>${r.probada ? 'Receta probada' : 'Por probar'}</b><div class="muted small">${r.probada ? 'Ya la habéis hecho' : 'Toca para marcarla como hecha'}</div></div>
+      </div>
+
+      <div class="section-title">Ingredientes</div>
+      <div class="scaler">
+        <span>Raciones</span><input id="rac" type="text" inputmode="decimal" value="${fmtNum(r.raciones * factor)}">
+        <span class="grow muted">Cambia cualquier cantidad y se recalcula todo</span>
+        ${changed ? `<button class="btn small secondary" id="reset">Original</button>` : ''}
+      </div>
+      <div class="card" style="margin-top:8px">
+        <ul class="ing-list">
+          ${r.ingredientes.map((i) => {
+            const q = ingQty(i, factor);
+            return `<li class="${changed && i.escalar && q != null ? 'changed' : ''}">
+              ${i.cantidad != null && i.escalar
+                ? `<div class="qty"><input type="text" inputmode="decimal" data-ing="${esc(i.id)}" value="${fmtNum(q)}"></div>`
+                : `<div class="fixed">${q != null ? fmtNum(q) : ''}</div>`}
+              ${i.unidad ? `<span class="unit">${esc(i.unidad)}</span>` : ''}
+              <span class="name">${esc(i.nombre)}${i.nota ? `<span class="note">${esc(i.nota)}</span>` : ''}${!i.escalar && i.cantidad != null ? '<span class="note">no se recalcula</span>' : ''}</span>
+            </li>`;
+          }).join('')}
+        </ul>
+      </div>
+
+      <div class="section-title">Paso a paso</div>
+      <div class="card"><ol class="steps">
+        ${r.pasos.map((p) => `<li>${stepHTML(p.texto, r, factor)}
+          ${p.thermomix || p.segundos ? `<div class="tag-tm">
+            ${p.segundos ? `<span>⏱ ${fmtDur(p.segundos)}</span>` : ''}
+            ${p.thermomix?.temperatura ? `<span>🌡 ${esc(p.thermomix.temperatura)}</span>` : ''}
+            ${p.thermomix?.velocidad ? `<span>Vel. ${esc(p.thermomix.velocidad)}</span>` : ''}
+            ${p.thermomix?.inverso ? `<span>↺ Giro inverso</span>` : ''}
+          </div>` : ''}</li>`).join('')}
+      </ol></div>
+
+      ${r.notas ? `<div class="section-title">Notas</div><div class="card" style="white-space:pre-wrap">${esc(r.notas)}</div>` : ''}
+      ${r.etiquetas.length ? `<div class="chips">${r.etiquetas.map((t) => `<span class="chip">${esc(t)}</span>`).join('')}</div>` : ''}
+
+      <div class="row" style="margin-top:16px">
+        <a class="btn secondary grow" href="#/editar/${r.id}">${ICON.edit} Editar</a>
+        <a class="btn secondary grow" href="#/imprimir/${r.id}">${ICON.print} Imprimir</a>
+        <button class="btn danger" id="del" aria-label="Eliminar">${ICON.trash}</button>
+      </div>
+      <div class="actions-sticky"><button class="btn btn-big" id="cook">${ICON.pot} Empezar a cocinar</button></div>`;
+
+    Fotos.hydrate(v);
+    $('#tried', v).onclick = async () => { r.probada = !r.probada; await Store.save(r); draw(); };
+    $('#reset', v) && ($('#reset', v).onclick = () => { factor = 1; App.factors[id] = 1; draw(); });
+    const apply = (f) => { if (f > 0 && isFinite(f)) { factor = f; App.factors[id] = f; draw(); } };
+    $('#rac', v).onchange = (e) => { const n = parseNum(e.target.value); if (n) apply(n / r.raciones); };
+    $$('[data-ing]', v).forEach((inp) => {
+      inp.onfocus = () => inp.select();
+      inp.onchange = () => {
+        const ing = r.ingredientes.find((i) => i.id === inp.dataset.ing);
+        const n = parseNum(inp.value);
+        if (n && ing.cantidad) apply(n / ing.cantidad);
+      };
+      inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+    });
+    $('#del', v).onclick = async () => {
+      if (!confirm(`¿Eliminar "${r.titulo}"? Se borrará también para tu mujer.`)) return;
+      await Store.remove(r.id); location.hash = '#/';
+    };
+    $('#cook', v).onclick = () => Cook.start(r.id, factor);
+  };
+  draw();
+}
+
+/* ---------- Editor ---------- */
+function viewEditor(v, [id]) {
+  let r;
+  if (id === 'nuevo') { r = App.draft || normalizeRecipe({}); App.draft = r; }
+  else { const src = Store.get(id); if (!src) { location.hash = '#/'; return; } r = JSON.parse(JSON.stringify(src)); }
+  App.setTitle(id === 'nuevo' ? 'Nueva receta' : 'Editar receta', true);
+  const units = ['g', 'kg', 'ml', 'l', 'cucharadas', 'cucharaditas', 'tazas', 'pizca', 'chorro', 'diente', 'dientes', 'hojas', 'lata', 'sobre', 'unidades'];
+
+  const draw = () => {
+    v.innerHTML = `
+      <datalist id="units">${units.map((u) => `<option value="${u}">`).join('')}</datalist>
+      <div class="stack">
+        <label class="field"><span>Nombre de la receta</span><input id="f-titulo" value="${esc(r.titulo === 'Receta sin título' ? '' : r.titulo)}" placeholder="Berenjenas asadas al ajo"></label>
+        <label class="field"><span>Descripción corta</span><input id="f-desc" value="${esc(r.descripcion)}"></label>
+        <div class="row">
+          <label class="field grow"><span>Raciones</span><input id="f-rac" inputmode="decimal" value="${fmtNum(r.raciones)}"></label>
+          <label class="field grow"><span>Tiempo total (min)</span><input id="f-tiempo" inputmode="numeric" value="${r.tiempoTotalMin || ''}"></label>
+        </div>
+        <label class="row" style="gap:10px"><input type="checkbox" id="f-probada" ${r.probada ? 'checked' : ''}> <b>Receta probada</b> <span class="muted small">(desmarcada = quiero hacerla)</span></label>
+        <label class="field"><span>Etiquetas (separadas por comas)</span><input id="f-tags" value="${esc(r.etiquetas.join(', '))}" placeholder="carne, horno, thermomix"></label>
+        <label class="field"><span>Web de origen</span><input id="f-fuente" type="url" value="${esc(r.fuente)}" placeholder="https://…"></label>
+      </div>
+
+      <div class="section-title">Fotos</div>
+      <div class="photos" id="photos">
+        ${r.fotos.map((f, n) => `<div class="ph" data-foto="${esc(f)}"><button data-delfoto="${n}" aria-label="Quitar">×</button></div>`).join('')}
+        <label class="ph add">${ICON.cam}<input type="file" accept="image/*" multiple hidden id="f-foto"></label>
+      </div>
+
+      <div class="section-title">Ingredientes</div>
+      <div class="card" id="ings">
+        ${r.ingredientes.map((i, n) => `
+          <div class="ed-ing" data-n="${n}">
+            <input data-k="cantidad" inputmode="decimal" placeholder="Cant." value="${i.cantidad != null ? fmtNum(i.cantidad) : ''}">
+            <input data-k="unidad" list="units" placeholder="Unidad" value="${esc(i.unidad)}">
+            <input data-k="nombre" placeholder="Ingrediente" value="${esc(i.nombre)}">
+            <button class="icon-btn" data-delings="${n}" aria-label="Quitar" style="color:var(--muted)">${ICON.x}</button>
+            <div class="opts"><label><input type="checkbox" data-k="escalar" ${i.escalar ? 'checked' : ''}> Recalcular</label><input type="text" data-k="nota" placeholder="Nota (opcional)" value="${esc(i.nota)}"></div>
+          </div>`).join('')}
+        <button class="btn ghost" id="add-ing">+ Añadir ingrediente</button>
+      </div>
+
+      <div class="section-title">Paso a paso</div>
+      <p class="muted small" style="margin:0 0 8px">Toca un ingrediente para meterlo en el paso: la cantidad se ajustará sola con la calculadora.</p>
+      <div id="steps">
+        ${r.pasos.map((p, n) => `
+          <div class="ed-step" data-n="${n}">
+            <div class="head"><b>Paso ${n + 1}</b>
+              <button class="icon-btn" data-mv="${n}:-1" aria-label="Subir">${ICON.up}</button>
+              <button class="icon-btn" data-mv="${n}:1" aria-label="Bajar">${ICON.down}</button>
+              <button class="icon-btn" data-delstep="${n}" aria-label="Quitar">${ICON.trash}</button>
+            </div>
+            <textarea data-k="texto" placeholder="Qué hay que hacer y qué echar">${esc(p.texto)}</textarea>
+            <div class="ins-ing">${r.ingredientes.filter((i) => i.nombre).map((i) => `<button data-ins="${esc(i.id)}">+ ${esc(i.nombre)}</button>`).join('')}</div>
+            <div class="timer-in">⏱ Tiempo <input data-k="min" inputmode="numeric" placeholder="min" value="${p.segundos ? Math.floor(p.segundos / 60) : ''}"> min
+              <input data-k="seg" inputmode="numeric" placeholder="seg" value="${p.segundos % 60 || ''}"> s</div>
+            <label class="row small muted" style="margin-top:8px;gap:8px"><input type="checkbox" data-k="tm" ${p.thermomix ? 'checked' : ''}> Paso en Thermomix</label>
+            ${p.thermomix ? `<div class="tm">
+              <input data-k="temperatura" placeholder="Temp. (100°C)" value="${esc(p.thermomix.temperatura)}">
+              <input data-k="velocidad" placeholder="Velocidad" value="${esc(p.thermomix.velocidad)}">
+              <label class="row small" style="gap:6px"><input type="checkbox" data-k="inverso" ${p.thermomix.inverso ? 'checked' : ''}> ↺ Inverso</label>
+            </div>` : ''}
+          </div>`).join('')}
+      </div>
+      <button class="btn ghost" id="add-step">+ Añadir paso</button>
+
+      <div class="section-title">Notas</div>
+      <textarea id="f-notas" placeholder="Trucos, variantes, cómo conservar…">${esc(r.notas)}</textarea>
+
+      <div class="actions-sticky">
+        <button class="btn secondary" id="cancel">Cancelar</button>
+        <button class="btn grow btn-big" id="save">Guardar receta</button>
+      </div>`;
+    bind();
+    Fotos.hydrate(v);
+  };
+
+  // Lee el formulario al modelo (para no perder lo escrito al repintar)
+  const read = () => {
+    r.titulo = $('#f-titulo', v).value.trim();
+    r.descripcion = $('#f-desc', v).value.trim();
+    r.raciones = parseNum($('#f-rac', v).value) || 4;
+    r.tiempoTotalMin = parseNum($('#f-tiempo', v).value) || null;
+    r.probada = $('#f-probada', v).checked;
+    r.etiquetas = $('#f-tags', v).value.split(',').map((s) => s.trim()).filter(Boolean);
+    r.fuente = $('#f-fuente', v).value.trim();
+    r.notas = $('#f-notas', v).value;
+    $$('.ed-ing', v).forEach((row) => {
+      const i = r.ingredientes[+row.dataset.n];
+      const g = (k) => $(`[data-k="${k}"]`, row);
+      i.cantidad = parseNum(g('cantidad').value); i.unidad = g('unidad').value.trim(); i.nombre = g('nombre').value.trim();
+      i.escalar = g('escalar').checked; i.nota = g('nota').value.trim();
+    });
+    $$('.ed-step', v).forEach((row) => {
+      const p = r.pasos[+row.dataset.n];
+      const g = (k) => $(`[data-k="${k}"]`, row);
+      p.texto = g('texto').value;
+      p.segundos = (parseNum(g('min').value) || 0) * 60 + (parseNum(g('seg').value) || 0);
+      if (g('tm').checked) p.thermomix = { temperatura: g('temperatura')?.value || '', velocidad: g('velocidad')?.value || '', inverso: !!g('inverso')?.checked };
+      else p.thermomix = null;
+    });
+  };
+  const nextIngId = () => { let n = 1; while (r.ingredientes.some((i) => i.id === 'i' + n)) n++; return 'i' + n; };
+
+  const bind = () => {
+    $('#add-ing', v).onclick = () => { read(); r.ingredientes.push({ id: nextIngId(), nombre: '', cantidad: null, unidad: '', escalar: true, nota: '' }); draw(); $$('.ed-ing [data-k=cantidad]', v).pop()?.focus(); };
+    $('#add-step', v).onclick = () => { read(); r.pasos.push({ texto: '', segundos: 0, thermomix: null }); draw(); $$('.ed-step textarea', v).pop()?.focus(); };
+    $$('[data-delings]', v).forEach((b) => b.onclick = () => { read(); r.ingredientes.splice(+b.dataset.delings, 1); draw(); });
+    $$('[data-delstep]', v).forEach((b) => b.onclick = () => { read(); r.pasos.splice(+b.dataset.delstep, 1); draw(); });
+    $$('[data-mv]', v).forEach((b) => b.onclick = () => {
+      read(); const [n, d] = b.dataset.mv.split(':').map(Number); const m = n + d;
+      if (m < 0 || m >= r.pasos.length) return; [r.pasos[n], r.pasos[m]] = [r.pasos[m], r.pasos[n]]; draw();
+    });
+    $$('[data-k=tm]', v).forEach((c) => c.onchange = () => { read(); draw(); });
+    $$('.ed-ing [data-k=nombre]', v).forEach((inp) => inp.onchange = () => { read(); draw(); });
+    $$('[data-ins]', v).forEach((b) => b.onclick = () => {
+      const ta = $('textarea', b.closest('.ed-step'));
+      const tag = `{{${b.dataset.ins}}}`;
+      const s = ta.selectionStart ?? ta.value.length;
+      ta.value = ta.value.slice(0, s) + tag + ta.value.slice(ta.selectionEnd ?? s);
+      ta.focus(); ta.selectionStart = ta.selectionEnd = s + tag.length;
+    });
+    $$('[data-delfoto]', v).forEach((b) => b.onclick = () => { read(); r.fotos.splice(+b.dataset.delfoto, 1); draw(); });
+    $('#f-foto', v).onchange = async (e) => {
+      read();
+      for (const f of e.target.files) { try { r.fotos.push(await Fotos.addFile(f)); } catch (err) { toast(err.message); } }
+      draw();
+    };
+    $('#cancel', v).onclick = () => { App.draft = null; history.back(); };
+    $('#save', v).onclick = async () => {
+      read();
+      if (!r.titulo) { toast('Ponle un nombre a la receta'); $('#f-titulo', v).focus(); return; }
+      r.ingredientes = r.ingredientes.filter((i) => i.nombre);
+      r.pasos = r.pasos.filter((p) => p.texto.trim());
+      const saved = await Store.save(r);
+      App.draft = null;
+      toast('Receta guardada');
+      location.replace('#/receta/' + saved.id);
+    };
+  };
+  draw();
+}
+
+/* ---------- Añadir (manual, web, voz, texto) ---------- */
+function viewAdd(v, [mode]) {
+  App.setTitle('Añadir receta', !!mode);
+  const goEditor = (data) => {
+    const r = normalizeRecipe(data);
+    r.probada = false;
+    App.draft = r;
+    toast('Revisa la receta y pulsa Guardar');
+    location.hash = '#/editar/nuevo';
+  };
+  const needKey = () => {
+    if (Gemini.key()) return false;
+    v.innerHTML = `<div class="card stack"><h3>Falta la clave de Gemini</h3><p class="muted">Para leer webs, audios o textos hace falta la clave gratuita de Google AI Studio. Pégala una vez en Ajustes.</p><a class="btn" href="#/ajustes">Ir a Ajustes</a></div>`;
+    return true;
+  };
+  const working = (msg) => { v.innerHTML = `<div class="center" style="padding:40px 10px"><div class="spinner"></div><p>${esc(msg)}</p><p class="muted small">Puede tardar unos segundos.</p></div>`; };
+  const fail = (e, retry) => {
+    v.innerHTML = `<div class="card stack"><h3>No se ha podido</h3><p class="muted">${esc(e.message)}</p><div class="row"><button class="btn" id="retry">Volver a intentar</button><a class="btn secondary" href="#/nueva/texto">Pegar el texto</a></div></div>`;
+    $('#retry', v).onclick = retry;
+  };
+
+  if (!mode) {
+    App.draft = null;
+    v.innerHTML = `<div class="add-opts">
+      <a class="add-opt" href="#/nueva/url"><div class="ico">${ICON.link}</div><div><b>Desde una web</b><span>Pega el enlace de la receta que has visto</span></div></a>
+      <a class="add-opt" href="#/nueva/voz"><div class="ico">${ICON.mic}</div><div><b>Por voz</b><span>Cuenta cómo la haces y se escribe sola</span></div></a>
+      <a class="add-opt" href="#/nueva/texto"><div class="ico">${ICON.text}</div><div><b>Pegar texto</b><span>De un mensaje, una nota o una foto copiada</span></div></a>
+      <a class="add-opt" href="#/editar/nuevo"><div class="ico">${ICON.pen}</div><div><b>Escribirla a mano</b><span>Ingredientes, pasos, tiempos y fotos</span></div></a>
+    </div>
+    <p class="muted small center" style="margin-top:16px">Consejo: desde Chrome, pulsa Compartir en cualquier receta y elige "Recetario".</p>`;
+    return;
+  }
+  if (needKey()) return;
+
+  if (mode === 'url') {
+    const pre = App.sharedUrl || ''; App.sharedUrl = '';
+    v.innerHTML = `<div class="card stack">
+      <label class="field"><span>Enlace de la receta</span><input id="url" type="url" placeholder="https://…" value="${esc(pre)}"></label>
+      <button class="btn btn-big" id="go">Leer receta</button>
+      <p class="muted small">La IA lee la página y prepara ingredientes, pasos y tiempos. Después podrás revisarla antes de guardar.</p></div>`;
+    const go = async () => {
+      const url = $('#url', v)?.value.trim() || pre;
+      if (!/^https?:\/\//.test(url)) { toast('Pega un enlace que empiece por https://'); return; }
+      working('Leyendo la receta de la web…');
+      try { const d = await Gemini.fromUrl(url); d.fuente = d.fuente || url; goEditor(d); }
+      catch (e) { fail(e, () => App.render()); }
+    };
+    $('#go', v).onclick = go;
+    if (pre) go();
+    return;
+  }
+
+  if (mode === 'texto') {
+    v.innerHTML = `<div class="card stack">
+      <label class="field"><span>Pega o escribe la receta</span><textarea id="txt" style="min-height:220px" placeholder="Ingredientes, pasos, tiempos… como venga"></textarea></label>
+      <button class="btn btn-big" id="go">Convertir en receta</button></div>`;
+    $('#go', v).onclick = async () => {
+      const t = $('#txt', v).value.trim(); if (!t) return;
+      working('Ordenando la receta…');
+      try { goEditor(await Gemini.fromText(t)); } catch (e) { fail(e, () => App.render()); }
+    };
+    return;
+  }
+
+  if (mode === 'voz') {
+    let recording = false, timer;
+    v.innerHTML = `<div class="card center">
+      <p>Pulsa el botón y cuenta la receta como si se la explicaras a alguien: qué echas, cuánto, a qué fuego y cuánto tiempo. Puedes grabar mientras cocinas.</p>
+      <button class="rec-btn" id="rec" aria-label="Grabar">${ICON.mic}</button>
+      <div class="big-clock" id="clock" style="font-size:36px">00:00</div>
+      <p class="muted small" id="hint">Toca para empezar a grabar</p>
+      <label class="btn ghost small">o sube un audio<input type="file" accept="audio/*" hidden id="file"></label>
+    </div>`;
+    const process = async (blob) => {
+      working('Escuchando el audio y escribiendo la receta…');
+      try {
+        let b64, mime = 'audio/wav';
+        try { b64 = await blobToWavBase64(blob); }
+        catch { b64 = await blobToBase64(blob); mime = (blob.type || 'audio/mp3').split(';')[0]; }
+        if (b64.length > 19e6) throw new Error('El audio es demasiado largo. Graba en varios trozos de menos de 8 minutos.');
+        goEditor(await Gemini.fromAudio(b64, mime));
+      } catch (e) { fail(e, () => App.render()); }
+    };
+    $('#rec', v).onclick = async () => {
+      const btn = $('#rec', v);
+      if (!recording) {
+        try { await Recorder.start(); } catch { toast('Permite el uso del micrófono para grabar'); return; }
+        recording = true; btn.classList.add('rec'); btn.innerHTML = ICON.stop;
+        $('#hint', v).textContent = 'Grabando… toca para terminar';
+        timer = setInterval(() => { const c = $('#clock', v); if (c) c.textContent = fmtTime((Date.now() - Recorder.started) / 1000); }, 500);
+      } else {
+        clearInterval(timer); recording = false;
+        process(await Recorder.stop());
+      }
+    };
+    $('#file', v).onchange = (e) => e.target.files[0] && process(e.target.files[0]);
+    return;
+  }
+  location.hash = '#/nueva';
+}
+
+/* ---------- Modo cocina ---------- */
+function viewCook(v) {
+  App.setTitle('Cocinando', false);
+  // limpiar sesiones de recetas borradas
+  Cook.sessions = Cook.sessions.filter((s) => Store.get(s.rid));
+  if (Cook.active >= Cook.sessions.length) Cook.active = 0;
+  Cook.save();
+  if (!Cook.sessions.length) {
+    v.innerHTML = `<div class="empty"><div class="big">👩‍🍳</div><p>No hay ninguna receta en marcha.</p><p class="small">Abre una receta y pulsa <b>Empezar a cocinar</b>. Puedes tener hasta ${MAX_SESSIONS} a la vez.</p><a class="btn" href="#/">Ver recetas</a></div>`;
+    return;
+  }
+  const s = Cook.sessions[Cook.active];
+  const r = Store.get(s.rid);
+  const total = r.pasos.length;
+  const pct = s.step < 0 ? 0 : Math.min(100, Math.round(((s.step + 1) / (total || 1)) * 100));
+  const tabs = `<div class="tabs">${Cook.sessions.map((x, i) => {
+    const rr = Store.get(x.rid);
+    const tm = Timers.list.find((t) => t.rid === x.rid);
+    return `<button class="tab ${i === Cook.active ? 'on' : ''}" data-tab="${i}"><span class="t">${esc(rr.titulo)}</span><small>${x.step < 0 ? 'Ingredientes' : x.step >= rr.pasos.length ? 'Terminada' : `Paso ${x.step + 1}/${rr.pasos.length}`}${tm ? ` · <span data-clock="${tm.id}">${tm.done ? '¡Listo!' : fmtTime(Timers.left(tm))}</span>` : ''}</small></button>`;
+  }).join('')}${Cook.sessions.length < MAX_SESSIONS ? `<a class="tab" href="#/"><span class="t">+ Otra receta</span><small>hasta ${MAX_SESSIONS}</small></a>` : ''}</div>`;
+
+  let body = '';
+  if (s.step < 0) {
+    body = `<div class="cook-step">
+      <div class="num">Antes de empezar · ${fmtNum(r.raciones * s.factor)} raciones</div>
+      <div class="txt" style="font-size:20px">Prepara todos los ingredientes</div>
+      <ul class="ing-list">${r.ingredientes.map((i) => `
+        <li style="cursor:pointer" data-chk="${esc(i.id)}"><input type="checkbox" ${s.checked?.includes(i.id) ? 'checked' : ''} tabindex="-1"><span class="name">${esc(ingText(i, s.factor))}${i.nota ? `<span class="note">${esc(i.nota)}</span>` : ''}</span></li>`).join('')}
+      </ul></div>
+      <div class="cook-nav"><button class="btn secondary" id="close">Cerrar</button><button class="btn btn-big" id="next">Empezar paso 1</button></div>`;
+  } else if (s.step >= total) {
+    body = `<div class="cook-step done-card"><div class="big">🎉</div><h2>¡${esc(r.titulo)} terminada!</h2>
+      ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}</div>
+      <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="close">Cerrar receta</button></div>`;
+  } else {
+    const p = r.pasos[s.step];
+    const uses = stepIngs(p.texto, r);
+    const tm = Timers.find(r.id, s.step);
+    const nextP = r.pasos[s.step + 1];
+    body = `<div class="cook-step">
+      <div class="num">Paso ${s.step + 1} de ${total}</div>
+      <div class="txt">${stepHTML(p.texto, r, s.factor)}</div>
+      ${uses.length ? `<ul class="uses">${uses.map((i) => `<li>➕ <b>${esc(fmtNum(ingQty(i, s.factor)))} ${esc(i.unidad)}</b> ${esc(i.nombre)}</li>`).join('')}</ul>` : ''}
+      ${p.thermomix ? `<div class="tm-panel">
+        <div><small>Tiempo</small><b>${p.segundos ? fmtTime(p.segundos) : '—'}</b></div>
+        <div><small>Temperatura</small><b>${esc(p.thermomix.temperatura || '—')}</b></div>
+        <div><small>Velocidad</small><b>${p.thermomix.inverso ? '↺ ' : ''}${esc(p.thermomix.velocidad || '—')}</b></div>
+      </div>` : ''}
+      ${p.segundos ? (tm ? `
+        <div class="step-timer">
+          <span class="clock" data-clock="${tm.id}">${tm.done ? '¡Listo!' : fmtTime(Timers.left(tm))}</span>
+          <button class="btn small secondary" data-tadd="${tm.id}">+1 min</button>
+          <button class="btn small secondary" data-ttog="${tm.id}" aria-label="Pausa">${tm.paused ? ICON.play : ICON.pause}</button>
+          <button class="btn small danger" data-tdel="${tm.id}" aria-label="Quitar">${ICON.x}</button>
+        </div>` : `<button class="btn ok" id="tstart" style="width:100%;margin-top:6px">${ICON.play} Iniciar temporizador ${fmtDur(p.segundos)}</button>`) : ''}
+      ${nextP ? `<div class="next-peek">Después: <b>${esc(stepPlain(nextP.texto, r, s.factor).slice(0, 90))}${nextP.texto.length > 90 ? '…' : ''}</b></div>` : ''}
+    </div>
+    <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="next">${s.step === total - 1 ? 'Terminar' : 'Siguiente'}</button></div>`;
+  }
+
+  v.innerHTML = `${tabs}
+    <div class="row"><h2 class="grow" style="font-size:20px">${esc(r.titulo)}</h2><button class="btn ghost small" id="ings">Ingredientes</button></div>
+    <div class="progress"><div style="width:${pct}%"></div></div>
+    ${body}`;
+
+  const go = (d) => { s.step = Math.max(-1, Math.min(total, s.step + d)); Cook.save(); App.render(); };
+  $$('[data-tab]', v).forEach((b) => b.onclick = () => { Cook.setActive(+b.dataset.tab); App.render(); });
+  $('#next', v) && ($('#next', v).onclick = () => go(1));
+  $('#prev', v) && ($('#prev', v).onclick = () => go(-1));
+  $('#ings', v).onclick = () => { s.step = -1; Cook.save(); App.render(); };
+  $('#close', v) && ($('#close', v).onclick = () => {
+    if (s.step >= 0 && s.step < total && !confirm('¿Cerrar esta receta? Se perderá el punto donde vas.')) return;
+    Cook.close(Cook.active); App.render();
+  });
+  $('#mark', v) && ($('#mark', v).onclick = async () => { r.probada = true; await Store.save(r); toast('Marcada como probada'); Cook.close(Cook.active); App.render(); });
+  $$('[data-chk]', v).forEach((li) => li.onclick = () => {
+    s.checked = s.checked || [];
+    const id = li.dataset.chk;
+    s.checked = s.checked.includes(id) ? s.checked.filter((x) => x !== id) : [...s.checked, id];
+    $('input', li).checked = s.checked.includes(id); Cook.save();
+  });
+  $('#tstart', v) && ($('#tstart', v).onclick = () => {
+    const p = r.pasos[s.step];
+    Timers.start(p.segundos, r.titulo, { rid: r.id, step: s.step, sub: `Paso ${s.step + 1}` });
+    App.render(true);
+  });
+  $$('[data-tadd]', v).forEach((b) => b.onclick = () => { Timers.add(b.dataset.tadd, 60); App.render(true); });
+  $$('[data-ttog]', v).forEach((b) => b.onclick = () => { Timers.toggle(b.dataset.ttog); App.render(true); });
+  $$('[data-tdel]', v).forEach((b) => b.onclick = () => { Timers.remove(b.dataset.tdel); App.render(true); });
+}
+
+/* ---------- Temporizador libre ---------- */
+function viewTimer(v) {
+  App.setTitle('Temporizadores', false);
+  let sel = ls.get('last_timer', 300);
+  v.innerHTML = `
+    <div class="card">
+      <div class="big-clock" id="sel">${fmtTime(sel)}</div>
+      <div class="presets">
+        ${[[60, '1 min'], [180, '3 min'], [300, '5 min'], [600, '10 min'], [900, '15 min'], [1200, '20 min'], [1800, '30 min'], [3600, '1 h']].map(([s, l]) => `<button class="btn secondary" data-p="${s}">${l}</button>`).join('')}
+      </div>
+      <div class="row" style="margin-top:10px">
+        <input id="h" inputmode="numeric" placeholder="h" style="width:64px;text-align:center"> :
+        <input id="m" inputmode="numeric" placeholder="min" style="width:72px;text-align:center"> :
+        <input id="s" inputmode="numeric" placeholder="seg" style="width:72px;text-align:center">
+      </div>
+      <label class="field" style="margin-top:10px"><span>Para qué es (opcional)</span><input id="lbl" placeholder="Horno, arroz, huevos…"></label>
+      <button class="btn btn-big ok" id="start" style="margin-top:12px">${ICON.play} Iniciar</button>
+    </div>
+    <div class="section-title">En marcha</div>
+    <div id="running">${Timers.list.length ? '' : '<p class="muted">No hay temporizadores en marcha.</p>'}
+      ${Timers.list.map((t) => `
+        <div class="timer-card ${t.done ? 'done' : ''}">
+          <div><div class="clock" data-clock="${t.id}">${t.done ? '¡Listo!' : fmtTime(Timers.left(t))}</div><div class="lbl">${esc(t.label)}${t.sub ? ' · ' + esc(t.sub) : ''}</div></div>
+          <div class="row grow end">
+            <button class="btn small secondary" data-tadd="${t.id}">+1</button>
+            <button class="btn small secondary" data-ttog="${t.id}">${t.paused ? ICON.play : ICON.pause}</button>
+            <button class="btn small danger" data-tdel="${t.id}">${ICON.x}</button>
+          </div>
+        </div>`).join('')}
+    </div>
+    <p class="muted small">Deja la app abierta mientras cocinas: la pantalla se mantiene encendida y la alarma suena y vibra al terminar.</p>`;
+  const show = () => ($('#sel', v).textContent = fmtTime(sel));
+  $$('[data-p]', v).forEach((b) => b.onclick = () => { sel = +b.dataset.p; ['#h', '#m', '#s'].forEach((x) => ($(x, v).value = '')); show(); });
+  ['#h', '#m', '#s'].forEach((x) => $(x, v).oninput = () => {
+    sel = (parseNum($('#h', v).value) || 0) * 3600 + (parseNum($('#m', v).value) || 0) * 60 + (parseNum($('#s', v).value) || 0); show();
+  });
+  $('#start', v).onclick = () => {
+    if (sel <= 0) return;
+    ls.set('last_timer', sel);
+    Timers.start(sel, $('#lbl', v).value.trim() || 'Temporizador ' + fmtDur(sel));
+    App.render(true);
+  };
+  $$('[data-tadd]', v).forEach((b) => b.onclick = () => { Timers.add(b.dataset.tadd, 60); App.render(true); });
+  $$('[data-ttog]', v).forEach((b) => b.onclick = () => { Timers.toggle(b.dataset.ttog); App.render(true); });
+  $$('[data-tdel]', v).forEach((b) => b.onclick = () => { Timers.remove(b.dataset.tdel); App.render(true); });
+}
+
+/* ---------- Ajustes ---------- */
+function viewSettings(v) {
+  App.setTitle('Ajustes', true);
+  const f = Folder.get();
+  const conn = Auth.connected();
+  const last = ls.get('last_sync');
+  v.innerHTML = `<div class="settings">
+    <div class="card stack">
+      <h3>OneDrive</h3>
+      <div class="status-line"><span class="dot ${conn ? 'ok' : ''}"></span>${conn ? 'Conectado' + (ls.get('ms_user') ? ' como ' + esc(ls.get('ms_user')) : '') : 'No conectado'}</div>
+      ${conn ? `<button class="btn secondary" id="logout">Desconectar</button>` : `<button class="btn" id="login">Conectar con Microsoft</button><p class="muted small">Inicias sesión con tu cuenta personal de Microsoft una vez y queda recordada. La app nunca ve tu contraseña.</p>`}
+    </div>
+
+    ${conn ? `<div class="card stack">
+      <h3>Carpeta de recetas</h3>
+      ${f ? `<div class="status-line"><span class="dot ok"></span>Usando la carpeta <b>${esc(f.name)}</b></div>
+        ${last ? `<p class="muted small">Última sincronización: ${new Date(last).toLocaleString('es-ES')}</p>` : ''}
+        <button class="btn secondary" id="sync">Sincronizar ahora</button>` : '<p class="muted small">Elige dónde se guardan las recetas.</p>'}
+      ${!f || f.own ? `
+        ${!f ? `<button class="btn" id="own">Crear carpeta "Recetario" en mi OneDrive</button>` : ''}
+        ${f?.own ? `<p class="small">Para que tu mujer vea y añada recetas, crea un enlace y ábrelo en su móvil desde esta misma app (Ajustes → Pegar enlace).</p>
+          <button class="btn" id="share">Crear enlace para compartir</button>
+          ${f.link ? `<code class="link" id="linktxt">${esc(f.link)}</code><div class="row"><button class="btn small secondary" id="copy">Copiar</button>${navigator.share ? '<button class="btn small secondary" id="send">Enviar…</button>' : ''}</div>` : ''}` : ''}` : ''}
+      <label class="field"><span>${f ? 'Cambiar a otra carpeta compartida' : 'O pega el enlace de una carpeta compartida'}</span><input id="link" type="url" placeholder="https://1drv.ms/f/…"></label>
+      <button class="btn secondary" id="uselink">Usar este enlace</button>
+    </div>` : ''}
+
+    <div class="card stack">
+      <h3>Inteligencia artificial (Gemini)</h3>
+      <p class="muted small">Sirve para leer recetas de webs, audios y textos. La clave se guarda solo en este móvil.</p>
+      <label class="field"><span>Clave de Google AI Studio</span><input id="gkey" type="password" autocomplete="off" placeholder="AIza…" value="${esc(Gemini.key())}"></label>
+      <label class="field"><span>Modelo</span><input id="gmodel" placeholder="${DEFAULT_MODEL}" value="${esc(ls.get('gemini_model', ''))}"></label>
+      <div class="row"><button class="btn" id="gsave">Guardar</button><button class="btn secondary" id="gtest">Probar</button></div>
+      <a class="small" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Conseguir una clave gratis</a>
+    </div>
+
+    <div class="card stack">
+      <h3>Recetario</h3>
+      <p class="muted small">${Store.list.length} recetas · ${Store.list.filter((r) => r.probada).length} probadas</p>
+      <a class="btn secondary" href="#/imprimir/todas">${ICON.print} Imprimir o guardar en PDF todo el recetario</a>
+      <div class="row"><button class="btn secondary grow" id="export">Descargar copia</button><label class="btn secondary grow">Restaurar copia<input type="file" accept=".json,application/json" hidden id="import"></label></div>
+    </div>
+
+    <div class="card stack">
+      <h3>Aplicación</h3>
+      <p class="muted small">Versión ${APP_VERSION}. Se actualiza sola: cuando haya una versión nueva verás un aviso para aplicarla.</p>
+      <button class="btn secondary" id="upd">Buscar actualización</button>
+    </div>
+  </div>`;
+
+  const on = (sel, fn) => { const el = $(sel, v); if (el) el.onclick = fn; };
+  on('#login', () => Auth.login());
+  on('#logout', () => { if (confirm('¿Desconectar OneDrive en este móvil? Las recetas se quedan guardadas.')) { Auth.logout(); App.render(); Sync.setState('off'); } });
+  on('#sync', () => Sync.run({ quiet: false }).then(() => App.render(true)));
+  on('#own', async () => {
+    try { await Folder.createOwn(); ls.set('hide_od_banner', true); toast('Carpeta lista'); await Sync.run({ quiet: false }); App.render(); }
+    catch (e) { e.needLogin ? Auth.login() : toast('Error: ' + e.message, null, 6000); }
+  });
+  on('#share', async () => { try { await Folder.shareLink(); App.render(true); } catch (e) { toast('Error: ' + e.message, null, 6000); } });
+  on('#copy', () => navigator.clipboard.writeText(Folder.get().link).then(() => toast('Enlace copiado')));
+  on('#send', () => navigator.share({ title: 'Recetario', text: 'Abre la app Recetario → Ajustes → pega este enlace:', url: Folder.get().link }).catch(() => {}));
+  on('#uselink', async () => {
+    const link = $('#link', v).value.trim();
+    if (!/^https?:\/\//.test(link)) { toast('Pega el enlace completo de la carpeta'); return; }
+    try { const nf = await Folder.fromLink(link); ls.set('hide_od_banner', true); toast('Usando la carpeta ' + nf.name); await Sync.run({ quiet: false }); App.render(); }
+    catch (e) { e.needLogin ? Auth.login() : toast('No se pudo abrir la carpeta: ' + e.message, null, 7000); }
+  });
+  on('#gsave', () => { ls.set('gemini_key', $('#gkey', v).value.trim()); ls.set('gemini_model', $('#gmodel', v).value.trim()); toast('Guardado'); });
+  on('#gtest', async () => {
+    ls.set('gemini_key', $('#gkey', v).value.trim()); ls.set('gemini_model', $('#gmodel', v).value.trim());
+    toast('Probando…', null, 0);
+    try { const r = await Gemini.fromText('Tortilla francesa: batir 2 huevos con sal y cuajar 1 minuto en sartén con un poco de aceite.'); toast('Funciona ✓ (' + (r.titulo || 'ok') + ')'); }
+    catch (e) { toast(e.message, null, 7000); }
+  });
+  on('#export', async () => {
+    const data = { app: 'recetario', version: APP_VERSION, fecha: new Date().toISOString(), recetas: Store.list.map(({ _sync, _remoteMod, _deleted, ...r }) => r) };
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
+    a.download = `recetario-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  });
+  $('#import', v).onchange = async (e) => {
+    try {
+      const j = JSON.parse(await e.target.files[0].text());
+      const list = j.recetas || (Array.isArray(j) ? j : [j]);
+      for (const r of list) await Store.save(r);
+      toast(`${list.length} recetas importadas`); App.render(true);
+    } catch (err) { toast('Archivo no válido'); }
+  };
+  on('#upd', async () => { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); if (!reg?.waiting) toast('Ya tienes la última versión'); });
+}
+
+/* ---------- Impresión ---------- */
+function viewPrint(v, [id]) {
+  const list = id === 'todas' ? Store.list : [Store.get(id)].filter(Boolean);
+  App.setTitle('Imprimir', true);
+  v.innerHTML = `<div class="no-print card stack" style="margin-bottom:14px"><p class="small">Se abrirá el diálogo de impresión. Para guardarlo como PDF, elige <b>Guardar como PDF</b> en la impresora.</p><button class="btn" id="p">${ICON.print} Imprimir ${list.length > 1 ? `(${list.length} recetas)` : ''}</button></div>
+  ${list.map((r) => `<article class="print-recipe card" style="margin-bottom:14px">
+    <h2>${esc(r.titulo)}</h2>
+    <p class="muted">${[r.raciones && `${fmtNum(r.raciones)} raciones`, r.tiempoTotalMin && fmtDur(r.tiempoTotalMin * 60), r.probada ? 'Probada ✓' : 'Por probar'].filter(Boolean).join(' · ')}</p>
+    ${r.fotos[0] ? `<img data-foto="${esc(r.fotos[0])}" alt="">` : ''}
+    <div class="cols">
+      <div><h3>Ingredientes</h3><ul>${r.ingredientes.map((i) => `<li>${esc(ingText(i, 1))}${i.nota ? ` <i>(${esc(i.nota)})</i>` : ''}</li>`).join('')}</ul></div>
+      <div><h3>Preparación</h3><ol>${r.pasos.map((p) => `<li>${esc(stepPlain(p.texto, r, 1))}${p.segundos || p.thermomix ? ` <b>[${[p.segundos && fmtDur(p.segundos), p.thermomix?.temperatura, p.thermomix?.velocidad && 'vel. ' + p.thermomix.velocidad, p.thermomix?.inverso && 'giro inverso'].filter(Boolean).join(' · ')}]</b>` : ''}</li>`).join('')}</ol></div>
+    </div>
+    ${r.notas ? `<h3>Notas</h3><p style="white-space:pre-wrap">${esc(r.notas)}</p>` : ''}
+    ${r.fuente ? `<p class="small muted">Fuente: ${esc(r.fuente)}</p>` : ''}
+  </article>`).join('')}`;
+  $('#p', v).onclick = () => window.print();
+}
+
+/* ---------------- Service worker y actualizaciones ---------------- */
+async function swCheck() { try { (await navigator.serviceWorker?.getRegistration())?.update(); } catch {} }
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const ask = (w) => toast('Hay una versión nueva de la app', { label: 'Actualizar', fn: () => w.postMessage('skipWaiting') }, 0);
+    if (reg.waiting && navigator.serviceWorker.controller) ask(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) ask(w); });
+    });
+  }).catch(() => {});
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+}
+
+App.start();
