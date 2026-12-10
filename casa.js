@@ -22,6 +22,7 @@ const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', '
 Shared.data.cfg = Object.assign({
   supers: ['Mercadona'], principal: 'Mercadona', keepNota: 'compra casa', zona: 'Córdoba (España)',
   patrones: [PATRONES_SUGERIDOS[0]], ajusteRaciones: 1,
+  thermomix: 2.2, ollas: OLLAS_DEF.slice(), // litros: vaso de la Thermomix (0 = no hay) y ollas de casa
 }, Shared.data.cfg || {});
 Shared.data.inventario = Shared.data.inventario || [];
 Shared.cfg = function () { return this.data.cfg; };
@@ -174,9 +175,10 @@ function buildShopping(recs) {
   for (const x of recs) {
     const r = Store.get(x.rid); if (!r) continue;
     const f = (x.raciones || r.raciones) / r.raciones;
+    const pl = Tandas.plan(r, x.raciones || r.raciones);
     for (const i of r.ingredientes) {
       if (/^agua\b/.test(norm(i.nombre))) continue;
-      const b = toBase(ingQty(i, f), i.unidad, i.nombre);
+      const b = toBase(Tandas.totalQty(i, f, pl), i.unidad, i.nombre);
       const key = words(i.nombre).join(' ') + '|' + (b ? b.base : '-');
       const cur = needs.get(key) || { nombre: i.nombre, q: null, base: b ? b.base : null };
       if (b) cur.q = (cur.q || 0) + b.q;
@@ -459,14 +461,23 @@ function applyChange(c) {
   if (acc === 'congelar') { it.lugar = 'congelador'; it.caduca = c.caduca || addDays(todayStr(), 90); Shared.upsert('inventario', it); return; }
   if (acc === 'descongelar') { it.lugar = 'nevera'; it.caduca = c.caduca || addDays(todayStr(), 2); Shared.upsert('inventario', it); }
 }
+// Lista de cambios del inventario para revisar antes de aplicarlos (data-c = clave de cada casilla)
+const INV_ICO = { 'añadir': '＋', gastar: '－', quitar: '✕', congelar: '❄️', descongelar: '🔥', ajustar: '✎' };
+function cambiosHTML(cambios, key = (k) => k) {
+  const fecha = (f) => /^\d{4}-\d{2}-\d{2}$/.test(f || '') ? new Date(f + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : f;
+  return `<ul class="cambios">${cambios.map((c, k) => {
+    const a = norm(c.accion), extra = [c.lugar, c.caduca && 'caduca el ' + fecha(c.caduca)].filter(Boolean).join(' · ');
+    return `<li class="${a === 'anadir' ? 'add' : ['quitar', 'gastar'].includes(a) ? 'del' : 'mod'}"><label><input type="checkbox" data-c="${key(k)}" checked><i>${INV_ICO[c.accion] || '•'}</i>
+      <span>${esc(cap(c.accion))}: <b>${esc(c.nombre)}</b>${c.cantidad != null ? ` ${esc(fmtNum(c.cantidad))} ${esc(c.unidad || '')}` : ''}${extra ? ` <small>(${esc(extra)})</small>` : ''}</span></label></li>`;
+  }).join('')}</ul>`;
+}
 function viewInvChanges(v) {
   App.setTitle('Cambios', true);
   const res = ls.get('inv_cambios');
   if (!res) { location.hash = '#/inventario'; return; }
   const cambios = res.cambios || [];
-  const ico = { 'añadir': '＋', gastar: '－', quitar: '✕', congelar: '❄️', descongelar: '🔥', ajustar: '✎' };
   v.innerHTML = `<div class="card">${res.resumen ? `<p class="small" style="margin-top:0">${esc(res.resumen)}</p>` : ''}
-    ${cambios.length ? `<ul class="diff">${cambios.map((c, n) => `<li class="${norm(c.accion) === 'anadir' ? 'add' : ['quitar', 'gastar'].includes(c.accion) ? 'del' : 'mod'}"><label class="row grow" style="gap:8px"><input type="checkbox" data-c="${n}" checked><span>${ico[c.accion] || '•'}</span><span class="grow">${esc(cap(c.accion))}: <b>${esc(c.nombre)}</b>${c.cantidad != null ? ` ${fmtNum(c.cantidad)} ${esc(c.unidad || '')}` : ''}${c.lugar ? ` <span class="muted">(${esc(c.lugar)})</span>` : ''}${c.caduca ? ` <span class="muted">· caduca ${esc(c.caduca)}</span>` : ''}</span></label></li>`).join('')}</ul>` : '<p class="muted">No he entendido ningún cambio. Prueba otra vez.</p>'}
+    ${cambios.length ? cambiosHTML(cambios) : '<p class="muted">No he entendido ningún cambio. Prueba otra vez.</p>'}
   </div>
   <div class="row" style="margin-top:12px"><a class="btn secondary" href="#/inventario/voz">Volver a dictar</a><button class="btn grow" id="ok" ${cambios.length ? '' : 'disabled'}>Aplicar cambios</button></div>
   <div id="after"></div>`;
@@ -536,9 +547,10 @@ function viewInvScan(v) {
 /* --- Descontar ingredientes al terminar de cocinar --- */
 function consumeRecipe(r, factor) {
   const rows = [];
+  const pl = Tandas.plan(r, r.raciones * factor);
   for (const i of r.ingredientes) {
     const it = findInv(i.nombre); if (!it) continue;
-    const b1 = toBase(it.cantidad, it.unidad, it.nombre), b2 = toBase(ingQty(i, factor), i.unidad, i.nombre);
+    const b1 = toBase(it.cantidad, it.unidad, it.nombre), b2 = toBase(Tandas.totalQty(i, factor, pl), i.unidad, i.nombre);
     if (b1 && b2 && b1.base === b2.base) { const left = b1.q - b2.q; rows.push({ it, left: left > 0.0001 ? fromBase(left, b1.base) : null, txt: left > 0.0001 ? `quedan ${fmtNum(fromBase(left, b1.base).cantidad)} ${fromBase(left, b1.base).unidad}` : 'se acaba' }); }
     else rows.push({ it, left: 'keep', txt: '¿se ha acabado?', ask: true });
   }
@@ -726,6 +738,15 @@ function viewSettings(v) {
     </div>
 
     <div class="card stack">
+      <h3>🥘 Thermomix y ollas</h3>
+      <p class="small" style="margin:0">Cuando pedís muchas raciones, la receta se reparte en tandas que quepan en la Thermomix o en estas ollas.</p>
+      <label class="field"><span>Thermomix</span><select id="tmmod">${TM_MODELOS.map(([l, t]) => `<option value="${l}" ${l === Tandas.cacharros().tm ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+      <div class="small muted">Ollas de casa (toca una para quitarla)</div>
+      <div class="chips wrap">${Tandas.cacharros().ollas.map((l) => `<button class="chip on" data-odel="${l}" aria-label="Quitar la olla de ${fmtNum(l)} litros">${fmtNum(l)} L ✕</button>`).join('')}</div>
+      <div class="row"><input id="onew" class="grow" inputmode="decimal" placeholder="Litros de otra olla (p. ej. 6)"><button class="btn" id="oadd">Añadir</button></div>
+    </div>
+
+    <div class="card stack">
       <h3>🛒 Compra</h3>
       <div class="small muted">Supermercados donde compráis</div>
       <div class="chips wrap">${SUPERS.map((s) => `<button class="chip ${c.supers.includes(s) ? 'on' : ''}" data-sup="${esc(s)}">${esc(s)}</button>`).join('')}</div>
@@ -790,6 +811,20 @@ function viewSettings(v) {
 
   const on = (sel, fn) => { const el = $(sel, v); if (el) el.onclick = fn; };
   on('#resetaj', () => { Shared.setCfg({ ajusteRaciones: 1 }); App.render(true); });
+  $('#tmmod', v).onchange = (e) => { Shared.setCfg({ thermomix: parseFloat(e.target.value) || 0 }); toast('Guardado'); };
+  $$('[data-odel]', v).forEach((b) => b.onclick = () => {
+    const L = Tandas.cacharros().ollas.filter((x) => x !== +b.dataset.odel);
+    if (!L.length) { toast('Deja al menos una olla'); return; }
+    Shared.setCfg({ ollas: L }); App.render(true);
+  });
+  const addOlla = () => {
+    const l = parseNum($('#onew', v).value);
+    if (!(l >= 0.5 && l <= 30)) { toast('Pon los litros de la olla (entre 0,5 y 30)'); return; }
+    Shared.setCfg({ ollas: [...new Set([...Tandas.cacharros().ollas, Math.round(l * 10) / 10])].sort((a, b) => a - b) });
+    App.render(true);
+  };
+  on('#oadd', addOlla);
+  $('#onew', v).onkeydown = (e) => { if (e.key === 'Enter') addOlla(); };
   $$('[data-sup]', v).forEach((b) => b.onclick = () => {
     const s = b.dataset.sup; let L = c.supers.includes(s) ? c.supers.filter((x) => x !== s) : [...c.supers, s];
     if (!L.length) L = [s];

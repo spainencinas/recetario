@@ -232,7 +232,7 @@ function viewJobs(v) {
   ${L.length ? L.map((j) => `<div class="card row" style="margin-bottom:10px">
     <div class="grow"><b>${esc(j.label)}</b><div class="muted small">${j.estado === 'trabajando' ? '⏳ Trabajando…' : j.estado === 'hecho' ? '✓ Terminada' : '⚠ ' + esc(j.error || 'Error')}</div></div>
     ${j.estado === 'hecho' ? `<button class="btn small" data-open="${j.id}">Ver</button>` : ''}
- ${j.estado === 'error' && !['voz', 'nevera', 'inv_voz', 'inv_fotos'].includes(j.tipo) ? `<button class="btn small secondary" data-retry="${j.id}">Reintentar</button>` : ''}
+ ${j.estado === 'error' && !['voz', 'nevera', 'inv_voz', 'inv_fotos', 'asistente_voz'].includes(j.tipo) ? `<button class="btn small secondary" data-retry="${j.id}">Reintentar</button>` : ''}
     <button class="btn small danger" data-del="${j.id}">${ICON.x}</button></div>`).join('') : '<div class="empty"><p>No hay tareas.</p></div>'}`;
   const find = (id) => Jobs.list.find((j) => j.id === id);
   $$('[data-open]', v).forEach((b) => b.onclick = () => Jobs.open(find(b.dataset.open)));
@@ -357,7 +357,7 @@ function viewMenu(v) {
   let nivel = m ? m.nivel : sugerido;
   const fmtW = (s) => new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
   const running = Jobs.list.find((j) => j.tipo === 'menu' && j.estado === 'trabajando' && j.input.semana === semana);
-  const avg = (k) => { const xs = m ? m.dias.flatMap((d) => [d.comida, d.cena]).filter(Boolean).map((c) => +c[k] || 0) : []; return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0; };
+  const avg = (k) => { const xs = m ? m.dias.flatMap((d) => [d.comida, d.cena]).filter((c) => c && c[k] != null).map((c) => +c[k] || 0) : []; return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0; };
   v.innerHTML = plansTabs('menu') + `
     <div class="row" style="margin:6px 0 10px"><button class="btn small secondary" id="pw">‹</button><b class="grow center">Semana del ${fmtW(semana)} al ${fmtW(addDays(semana, 6))}</b><button class="btn small secondary" id="nw">›</button></div>
     ${!Shared.list('familia').length ? `<div class="card small" style="margin-bottom:10px">👨‍👩‍👧 Añade primero a la familia y sus gustos en la pestaña <a href="#/planes/familia">Familia</a> para que el menú se adapte.</div>` : ''}
@@ -375,7 +375,7 @@ function viewMenu(v) {
       <div class="menu-days">${m.dias.map((d, i) => `<div class="day ${d.fecha === todayStr() ? 'today' : ''}"><div class="dname">${esc(d.dia || '')} <span class="muted small">${fmtW(d.fecha)}</span></div>
         ${['comida', 'cena'].map((k) => d[k] ? `<div class="meal">
           <div class="row"><span class="mk">${k === 'comida' ? '☀️' : '🌙'}</span><b class="grow">${d[k].id && Store.get(d[k].id) ? `<a href="#/receta/${d[k].id}">${esc(d[k].titulo)}</a>` : esc(d[k].titulo)}</b></div>
-          <div class="row small"><span>🥦 ${stars(d[k].salud)}</span><span>😋 ${stars(d[k].gusto, 'kid')}</span></div>
+          ${d[k].salud != null || d[k].gusto != null ? `<div class="row small"><span>🥦 ${stars(d[k].salud)}</span><span>😋 ${stars(d[k].gusto, 'kid')}</span></div>` : ''}
           ${d[k].truco ? `<div class="small muted">💡 ${esc(d[k].truco)}</div>` : ''}
           ${d[k].descongelar ? `<div class="small thaw">❄️ La noche antes, saca del congelador: ${esc(d[k].descongelar)}</div>` : ''}
           <div class="row" style="margin-top:6px">
@@ -483,7 +483,7 @@ function viewEvent(v, [id]) {
     <div class="section-title">Recetas del evento</div>
     <div class="card">
       ${e.recetas.length ? e.recetas.map((x, n) => { const r = Store.get(x.rid); return r ? `<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)">
-        <a class="grow" href="#/receta/${r.id}">${esc(r.titulo)}</a><input data-rac="${n}" inputmode="decimal" value="${fmtNum(x.raciones)}" style="width:64px;text-align:center"><span class="muted small">rac.</span>
+        <a class="grow" href="#/receta/${r.id}">${esc(r.titulo)}${tandasHint(r, x.raciones)}</a><input data-rac="${n}" inputmode="decimal" value="${fmtNum(x.raciones)}" style="width:64px;text-align:center"><span class="muted small">rac.</span>
         <button class="btn small danger" data-rm="${n}">${ICON.x}</button></div>` : ''; }).join('') : '<p class="muted small">Todavía no hay recetas.</p>'}
       ${opts.length ? `<div class="row" style="margin-top:10px"><select id="sel" class="grow"><option value="">+ Añadir receta…</option>${opts.map((r) => `<option value="${r.id}">${esc(r.titulo)}</option>`).join('')}</select></div>` : ''}
     </div>
@@ -495,7 +495,7 @@ function viewEvent(v, [id]) {
     </div>`;
   const save = () => { e.nombre = $('#en', v).value.trim() || e.nombre; e.fecha = $('#ef', v).value; e.invitados = parseNum($('#ei', v).value) || ''; e.notas = $('#eno', v).value; Shared.upsert('eventos', e); };
   ['#en', '#ef', '#ei', '#eno'].forEach((s) => ($(s, v).onchange = () => { save(); App.setTitle(e.nombre, true); }));
-  $$('[data-rac]', v).forEach((i) => i.onchange = () => { e.recetas[+i.dataset.rac].raciones = parseNum(i.value) || 1; Shared.upsert('eventos', e); });
+  $$('[data-rac]', v).forEach((i) => i.onchange = () => { e.recetas[+i.dataset.rac].raciones = parseNum(i.value) || 1; Shared.upsert('eventos', e); App.render(true); });
   $$('[data-rm]', v).forEach((b) => b.onclick = () => { e.recetas.splice(+b.dataset.rm, 1); Shared.upsert('eventos', e); App.render(true); });
   $('#sel', v) && ($('#sel', v).onchange = (ev) => { const r = Store.get(ev.target.value); if (!r) return; e.recetas.push({ rid: r.id, raciones: e.invitados || r.raciones }); Shared.upsert('eventos', e); App.render(true); });
   $('#shop', v).onclick = () => { const n = addToShopping(e.recetas, e.nombre); toast(`${n} ingredientes añadidos a la compra`, { label: 'Ver', fn: () => (location.hash = '#/compra') }); };
@@ -510,6 +510,11 @@ function viewEvent(v, [id]) {
   };
   $('#pdf', v).onclick = () => Pdf.shareRecipes(e.recetas.map((x) => Store.get(x.rid)).filter(Boolean), e.nombre, null, e);
   $('#del', v).onclick = () => { if (confirm(`¿Borrar el evento "${e.nombre}"? Las recetas no se borran.`)) { Shared.remove('eventos', e.id); location.hash = '#/planes/eventos'; } };
+}
+// «4 tandas de 5 raciones en la Thermomix», si no cabe de una vez
+function tandasHint(r, raciones) {
+  const pl = Tandas.plan(r, raciones || r.raciones);
+  return pl && pl.n > 1 ? `<div class="muted small">${pl.tipo === 'thermomix' ? '🔄' : '🍲'} ${esc(Tandas.resumen(pl))}</div>` : '';
 }
 function pickEvent(rid, raciones) {
   const evs = Shared.list('eventos').filter((e) => !e.fecha || e.fecha >= todayStr());
@@ -567,7 +572,7 @@ const Pdf = {
     return window.jspdf.jsPDF;
   },
   clean(t) {
-    return String(t || '').replace(/⅓/g, '1/3').replace(/⅔/g, '2/3').replace(/[→➜]/g, '->').replace(/[–—]/g, '-').replace(/[“”«»]/g, '"').replace(/[‘’]/g, "'").replace(/…/g, '...').replace(/↺/g, '(inverso)').replace(/[^\x00-\xFF]/gu, '');
+    return String(t || '').replace(/(\d)([⅓⅔])/g, '$1 $2').replace(/⅓/g, '1/3').replace(/⅔/g, '2/3').replace(/[→➜]/g, '->').replace(/[–—]/g, '-').replace(/[“”«»]/g, '"').replace(/[‘’]/g, "'").replace(/…/g, '...').replace(/↺/g, '(inverso)').replace(/[^\x00-\xFF]/gu, '');
   },
   async imgData(name) {
     const u = await Fotos.url(name); if (!u) return null;
@@ -596,10 +601,13 @@ const Pdf = {
   },
   recipeSection(r, factor, first) {
     return async (c) => {
+      const plan = Tandas.plan(r, r.raciones * factor);
+      const nT = plan && plan.n > 1 ? plan.n : 1, fT = factor / nT, pal = plan && Tandas.pal(plan);
       if (!first) c.newPage();
       c.text(r.titulo, 20, 'bold', c.green);
       c.y += 1;
       c.text([r.categoria, `${fmtNum(r.raciones * factor)} raciones`, r.tiempoTotalMin && fmtDur(r.tiempoTotalMin * 60), r.probada ? 'Probada' : 'Por probar'].filter(Boolean).join(' · '), 10, 'normal', [110, 116, 100]);
+      if (nT > 1) c.text(`${plan.tipo === 'thermomix' ? 'No cabe de una vez en la Thermomix' : 'No cabe en una olla de casa'}: ${Tandas.resumen(plan)}.`, 10.5, 'bold');
       if (r.descripcion) c.text(r.descripcion, 11, 'italic');
       c.y += 3;
       if (r.fotos[0]) {
@@ -609,12 +617,13 @@ const Pdf = {
         } catch {}
       }
       c.text('Ingredientes', 13, 'bold', c.green); c.y += 1;
-      for (const i of r.ingredientes) c.text('-  ' + ingText(i, factor) + (i.nota ? ` (${i.nota})` : ''), 11, 'normal', undefined, 2);
+      for (const i of r.ingredientes) c.text('-  ' + ingText(i, factor) + (nT > 1 && i.escalar && i.cantidad != null ? ` (${fmtNum(ingQty(i, fT))}${i.unidad ? ' ' + i.unidad : ''} ${pal.cada})` : '') + (i.nota ? ` (${i.nota})` : ''), 11, 'normal', undefined, 2);
       c.y += 4;
       c.text('Preparación', 13, 'bold', c.green); c.y += 1;
+      if (nT > 1) { c.text(`Cantidades ${pal.cadaLargo} (${fmtNum(plan.per)} raciones)${plan.tipo === 'thermomix' ? `: haz la receta ${nT} veces, vaciando el vaso entre tanda y tanda` : `, con las ${nT} ollas a la vez`}.`, 10, 'italic'); c.y += 1.5; }
       r.pasos.forEach((p, n) => {
         const extra = [p.segundos && fmtDur(p.segundos), p.thermomix?.temperatura, p.thermomix?.velocidad && 'vel. ' + p.thermomix.velocidad, p.thermomix?.inverso && 'giro inverso'].filter(Boolean).join(' · ');
-        c.text(`${n + 1}.  ${stepPlain(p.texto, r, factor)}${extra ? `  [${extra}]` : ''}`, 11, 'normal', undefined, 2);
+        c.text(`${n + 1}.  ${stepPlain(p.texto, r, fT)}${extra ? `  [${extra}]` : ''}`, 11, 'normal', undefined, 2);
         c.y += 1.5;
       });
       if (r.notas) { c.y += 3; c.text('Notas', 13, 'bold', c.green); c.text(r.notas, 10.5); }
@@ -639,7 +648,11 @@ const Pdf = {
         c.text(evento.nombre, 22, 'bold', c.green);
         c.text([evento.fecha && new Date(evento.fecha + 'T12:00:00').toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), evento.invitados && evento.invitados + ' personas'].filter(Boolean).join(' · '), 11);
         c.y += 4; c.text('Menú', 14, 'bold', c.green);
-        evento.recetas.forEach((x) => { const r = Store.get(x.rid); if (r) c.text('-  ' + r.titulo + ` (${fmtNum(x.raciones)} raciones)`, 12, 'normal', undefined, 2); });
+        evento.recetas.forEach((x) => {
+          const r = Store.get(x.rid); if (!r) return;
+          const pl = Tandas.plan(r, x.raciones || r.raciones);
+          c.text('-  ' + r.titulo + ` (${fmtNum(x.raciones)} raciones${pl && pl.n > 1 ? ': ' + Tandas.resumen(pl) : ''})`, 12, 'normal', undefined, 2);
+        });
         if (evento.notas) { c.y += 4; c.text(evento.notas, 10.5, 'italic'); }
       });
       list.forEach((r, n) => {

@@ -38,9 +38,9 @@
   },
   "shortcuts": [
     {
-      "name": "Contar cambios del inventario",
-      "short_name": "🎤 Inventario",
-      "url": "./#/inventario/voz",
+      "name": "Hablar con el recetario",
+      "short_name": "🎤 Hablar",
+      "url": "./#/voz",
       "icons": [
         {
           "src": "sc-mic.png",

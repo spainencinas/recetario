@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -91,6 +91,7 @@ function normalizeRecipe(r) {
     categoria: (r.categoria || '').trim(),
     descripcion: r.descripcion || '',
     raciones: parseNum(r.raciones) || 4,
+    porTanda: parseNum(r.porTanda) || null, // raciones que caben de una vez (null = lo calcula la app)
     tiempoTotalMin: parseNum(r.tiempoTotalMin) || null,
     etiquetas: Array.isArray(r.etiquetas) ? r.etiquetas.filter(Boolean) : [],
     fuente: r.fuente || '',
@@ -810,7 +811,7 @@ const Timers = {
     this.list.push(t); this.save(); this.render(); WakeLock.update();
     return t;
   },
-  find(rid, step) { return this.list.find((t) => t.rid === rid && t.step === step); },
+  find(rid, step, tanda = 0) { return this.list.find((t) => t.rid === rid && t.step === step && (t.tanda || 0) === tanda); },
   toggle(id) {
     const t = this.list.find((x) => x.id === id); if (!t || t.done) return;
     if (t.paused) { t.end = Date.now() + t.remaining * 1000; t.paused = false; }
@@ -1016,7 +1017,7 @@ const App = {
   setTitle(t, back) { $('#title').textContent = t; $('#btn-back').hidden = !back; document.title = t === 'Recetario' ? t : t + ' · Recetario'; },
   refresh(soft) {
     // repinta la vista actual salvo si se está editando
-    if (['editar', 'nueva', 'valorar', 'nevera'].includes(this.route) || (this.route === 'inventario' && this.params[0])) return;
+    if (['editar', 'nueva', 'valorar', 'nevera', 'voz'].includes(this.route) || (this.route === 'inventario' && this.params[0])) return;
     if (document.querySelector('.sheet')) return; // hay una ventana abierta
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && $('#view').contains(ae)) return; // no interrumpir mientras se escribe
@@ -1029,12 +1030,12 @@ const App = {
     this.route = parts[0] || 'lista';
     this.params = parts.slice(1);
     const v = $('#view');
-    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', nueva: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'inventario', imprimir: 'lista' }[this.route] || this.route)));
+    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', nueva: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'inventario', imprimir: 'lista', voz: 'lista' }[this.route] || this.route)));
     const fn = {
       lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
       temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint,
       historial: viewHistory, valorar: viewRate,
-      planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, inventario: viewInventory, categorias: viewCategories, tareas: viewJobs,
+      planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, inventario: viewInventory, categorias: viewCategories, tareas: viewJobs, voz: viewVoice,
     }[this.route] || viewList;
     v.innerHTML = '';
     fn(v, this.params);
@@ -1055,9 +1056,12 @@ function viewList(v) {
   if (all.some((r) => !r.categoria)) cats.push('Sin categoría');
   v.innerHTML = `
     ${typeof avisosHTML === 'function' ? avisosHTML() : ''}
+    <a class="voice-bar" href="#/voz">
+      <span class="vb-mic">${ICON.mic}</span>
+      <span class="grow"><b>Dime qué quieres hacer</b><small>Inventario, recetas, menú, compra, temporizadores…</small></span>
+    </a>
     <div class="row home-actions">
-      <a class="btn mic-btn grow" href="#/inventario/voz">🎤 ¿Qué ha cambiado en casa?</a>
-      <a class="btn secondary" href="#/nueva">+ Añadir receta</a>
+      <a class="btn secondary grow" href="#/nueva">+ Añadir receta</a>
     </div>
     <div class="search">${ICON.search}<input id="q" type="search" placeholder="Buscar receta o ingrediente" value="${esc(App.query)}"></div>
     <div class="chips" id="chips">
@@ -1118,6 +1122,10 @@ function viewRecipe(v, [id]) {
 
   const draw = () => {
     const changed = Math.abs(factor - 1) > 0.001;
+    // si no cabe de una vez: tandas en la Thermomix o varias ollas
+    const plan = Tandas.plan(r, r.raciones * factor);
+    const nT = plan && plan.n > 1 ? plan.n : 1;
+    const fT = factor / nT, pal = plan ? Tandas.pal(plan) : null;
     v.innerHTML = `
       ${r.fotos.length ? `<div class="hero"><div class="gallery">${r.fotos.map((f) => `<img data-foto="${esc(f)}" alt="">`).join('')}</div>${r.fotos.length > 1 ? `<span class="count">${r.fotos.length} fotos</span>` : ''}</div>` : ''}
       <h2 class="rtitle">${esc(r.titulo)}</h2>
@@ -1125,7 +1133,7 @@ function viewRecipe(v, [id]) {
       <div class="meta">
         ${r.categoria ? `<span>📂 ${esc(r.categoria)}</span>` : ''}
         ${r.tiempoTotalMin ? `<span>⏱ ${fmtDur(r.tiempoTotalMin * 60)}</span>` : ''}
-        <span>👥 ${fmtNum(r.raciones * factor)} raciones</span>
+        <span>👥 ${fmtNum(r.raciones * factor)} raciones${nT > 1 ? ` · ${nT} ${pal.varios}` : ''}</span>
         <span>${r.pasos.length} pasos</span>
         ${r.fuente ? `<a href="${esc(r.fuente)}" target="_blank" rel="noopener">Ver original</a>` : ''}
       </div>
@@ -1141,6 +1149,7 @@ function viewRecipe(v, [id]) {
         <span class="grow muted">${rc && Math.abs(r.raciones * factor - rc) < 0.01 && !App.factors[id] ? 'Ajustado a lo que coméis en casa. ' : ''}Cambia cualquier cantidad y se recalcula todo</span>
         ${changed ? `<button class="btn small secondary" id="reset">Original</button>` : ''}
       </div>
+      ${Tandas.cardHTML(r, plan)}
       <div class="card" style="margin-top:8px">
         <ul class="ing-list">
           ${r.ingredientes.map((i) => {
@@ -1150,15 +1159,16 @@ function viewRecipe(v, [id]) {
                 ? `<div class="qty"><input type="text" inputmode="decimal" data-ing="${esc(i.id)}" value="${fmtNum(q)}"></div>`
                 : `<div class="fixed">${q != null ? fmtNum(q) : ''}</div>`}
               ${i.unidad ? `<span class="unit">${esc(i.unidad)}</span>` : ''}
-              <span class="name">${esc(i.nombre)}${i.nota ? `<span class="note">${esc(i.nota)}</span>` : ''}${!i.escalar && i.cantidad != null ? '<span class="note">no se recalcula</span>' : ''}</span>
+              <span class="name">${esc(i.nombre)}${i.nota ? `<span class="note">${esc(i.nota)}</span>` : ''}${!i.escalar && i.cantidad != null ? '<span class="note">no se recalcula</span>' : ''}${nT > 1 && i.escalar && q != null ? `<span class="note tanda-q">${esc(fmtNum(ingQty(i, fT)))}${i.unidad ? ' ' + esc(i.unidad) : ''} ${pal.cada}</span>` : ''}</span>
             </li>`;
           }).join('')}
         </ul>
       </div>
       </section><section>
-      <div class="section-title">Paso a paso</div>
+      <div class="section-title">Paso a paso${nT > 1 ? (plan.tipo === 'thermomix' ? ' · cada tanda' : ' · cada olla') : ''}</div>
+      ${nT > 1 ? `<p class="muted small" style="margin:-2px 2px 8px">Cantidades ${pal.cadaLargo} (${fmtNum(plan.per)} raciones)${plan.tipo === 'thermomix' ? `. Repite todos los pasos ${nT} veces, vaciando el vaso entre tanda y tanda` : `, con las ${nT} ollas a la vez`}.</p>` : ''}
       <div class="card"><ol class="steps">
-        ${r.pasos.map((p) => `<li>${stepHTML(p.texto, r, factor)}
+        ${r.pasos.map((p) => `<li>${stepHTML(p.texto, r, fT)}
           ${p.thermomix || p.segundos ? `<div class="tag-tm">
             ${p.segundos ? `<span>⏱ ${fmtDur(p.segundos)}</span>` : ''}
             ${p.thermomix?.temperatura ? `<span>🌡 ${esc(p.thermomix.temperatura)}</span>` : ''}
@@ -1193,6 +1203,7 @@ function viewRecipe(v, [id]) {
       <div class="actions-sticky"><button class="btn btn-big" id="cook">${ICON.pot} Empezar a cocinar</button></div>`;
 
     Fotos.hydrate(v);
+    Tandas.bindCard(v, r, draw);
     $('#tried', v).onclick = async () => { r.probada = !r.probada; await Store.save(r); draw(); };
     $('#reset', v) && ($('#reset', v).onclick = () => { factor = 1; App.factors[id] = 1; draw(); });
     const apply = (f) => { if (f > 0 && isFinite(f)) { factor = f; App.factors[id] = f; draw(); } };
@@ -1226,6 +1237,8 @@ function viewEditor(v, [id]) {
   const units = ['g', 'kg', 'ml', 'l', 'cucharadas', 'cucharaditas', 'tazas', 'pizca', 'chorro', 'diente', 'dientes', 'hojas', 'lata', 'sobre', 'unidades'];
 
   const draw = () => {
+    const tTipo = Tandas.tipo(r);
+    const tAuto = tTipo ? Tandas.max({ ...r, porTanda: null }, tTipo, Tandas.estimar(r, tTipo)) : null;
     v.innerHTML = `
       <datalist id="units">${units.map((u) => `<option value="${u}">`).join('')}</datalist>
       <div class="stack">
@@ -1240,6 +1253,7 @@ function viewEditor(v, [id]) {
           <label class="field grow"><span>Raciones</span><input id="f-rac" inputmode="decimal" value="${fmtNum(r.raciones)}"></label>
           <label class="field grow"><span>Tiempo total (min)</span><input id="f-tiempo" inputmode="numeric" value="${r.tiempoTotalMin || ''}"></label>
         </div>
+        ${tTipo ? `<label class="field"><span>Raciones que caben de una vez ${tTipo === 'thermomix' ? 'en la Thermomix' : `en la olla más grande (${fmtNum(Tandas.cacharros().ollas.slice(-1)[0])} L)`} <span class="muted">· vacío = lo calcula la app</span></span><input id="f-tanda" inputmode="decimal" value="${r.porTanda ? fmtNum(r.porTanda) : ''}" placeholder="${tAuto ? 'Automático: unas ' + fmtNum(tAuto) : 'Automático'}"></label>` : ''}
         <label class="row" style="gap:10px"><input type="checkbox" id="f-probada" ${r.probada ? 'checked' : ''}> <b>Receta probada</b> <span class="muted small">(desmarcada = quiero hacerla)</span></label>
         <label class="field"><span>Etiquetas (separadas por comas)</span><input id="f-tags" value="${esc(r.etiquetas.join(', '))}" placeholder="carne, horno, thermomix"></label>
         <label class="field"><span>Web de origen</span><input id="f-fuente" type="url" value="${esc(r.fuente)}" placeholder="https://…"></label>
@@ -1310,6 +1324,7 @@ function viewEditor(v, [id]) {
     r.categoria = $('#f-cat', v).value === '__nueva' ? r.categoria : $('#f-cat', v).value;
     r.raciones = parseNum($('#f-rac', v).value) || 4;
     r.tiempoTotalMin = parseNum($('#f-tiempo', v).value) || null;
+    if ($('#f-tanda', v)) r.porTanda = parseNum($('#f-tanda', v).value) || null;
     r.probada = $('#f-probada', v).checked;
     r.etiquetas = $('#f-tags', v).value.split(',').map((s) => s.trim()).filter(Boolean);
     r.fuente = $('#f-fuente', v).value.trim();
@@ -1485,6 +1500,14 @@ function viewAdd(v, [mode]) {
 }
 
 /* ---------- Modo cocina ---------- */
+// Tandas de la sesión: en la Thermomix se hacen una detrás de otra; las ollas, a la vez
+function cookPlan(s, r) {
+  const plan = typeof Tandas !== 'undefined' ? Tandas.plan(r, r.raciones * s.factor) : null;
+  const n = plan && plan.n > 1 ? plan.n : 1;
+  const seq = n > 1 && plan.tipo === 'thermomix' && r.pasos.length > 0;
+  const t = seq ? Math.min(Math.max(0, s.tanda || 0), n - 1) : 0;
+  return { plan, n, seq, t, fT: s.factor / n };
+}
 function viewCook(v) {
   App.setTitle('Cocinando', false);
   // limpiar sesiones de recetas borradas
@@ -1498,22 +1521,29 @@ function viewCook(v) {
   const s = Cook.sessions[Cook.active];
   const r = Store.get(s.rid);
   const total = r.pasos.length;
-  const pct = s.step < 0 ? 0 : Math.min(100, Math.round(((s.step + 1) / (total || 1)) * 100));
+  const { plan, n: nT, seq, t, fT } = cookPlan(s, r);
+  s.tanda = t;
+  const pct = s.step < 0 ? Math.round((t / nT) * 100)
+    : s.step >= total ? 100
+    : Math.min(100, Math.round((((seq ? t * total : 0) + s.step + 1) / ((seq ? nT : 1) * (total || 1))) * 100));
   const tabs = `<div class="tabs">${Cook.sessions.map((x, i) => {
     const rr = Store.get(x.rid);
-    const tm = Timers.list.find((t) => t.rid === x.rid);
-    return `<button class="tab ${i === Cook.active ? 'on' : ''}" data-tab="${i}"><span class="t">${esc(rr.titulo)}</span><small>${x.step < 0 ? 'Ingredientes' : x.step >= rr.pasos.length ? 'Terminada' : `Paso ${x.step + 1}/${rr.pasos.length}`}${tm ? ` · <span data-clock="${tm.id}">${tm.done ? '¡Listo!' : fmtTime(Timers.left(tm))}</span>` : ''}</small></button>`;
+    const cp = cookPlan(x, rr);
+    const tm = Timers.list.find((tt) => tt.rid === x.rid);
+    return `<button class="tab ${i === Cook.active ? 'on' : ''}" data-tab="${i}"><span class="t">${esc(rr.titulo)}</span><small>${x.step < 0 ? 'Ingredientes' : x.step >= rr.pasos.length ? 'Terminada' : `${cp.seq ? `Tanda ${cp.t + 1}/${cp.n} · ` : ''}Paso ${x.step + 1}/${rr.pasos.length}`}${tm ? ` · <span data-clock="${tm.id}">${tm.done ? '¡Listo!' : fmtTime(Timers.left(tm))}</span>` : ''}</small></button>`;
   }).join('')}${Cook.sessions.length < MAX_SESSIONS ? `<a class="tab" href="#/"><span class="t">+ Otra receta</span><small>hasta ${MAX_SESSIONS}</small></a>` : ''}</div>`;
 
   let body = '';
   if (s.step < 0) {
+    const enTotal = (i) => { const q = Tandas.totalQty(i, s.factor, plan); return q == null ? '' : `${fmtNum(q)}${i.unidad ? ' ' + i.unidad : ''} en total`; };
     body = `<div class="cook-step">
-      <div class="num">Antes de empezar · ${fmtNum(r.raciones * s.factor)} raciones</div>
-      <div class="txt" style="font-size:20px">Prepara todos los ingredientes</div>
+      <div class="num">Antes de empezar · ${fmtNum(r.raciones * s.factor)} raciones${nT > 1 ? ` · ${Tandas.resumen(plan)}` : ''}</div>
+      <div class="txt" style="font-size:20px">${nT > 1 ? `Ingredientes ${Tandas.pal(plan).cadaLargo} (${fmtNum(plan.per)} raciones)` : 'Prepara todos los ingredientes'}</div>
+      ${nT > 1 ? `<p class="small muted" style="margin:-6px 0 10px">${seq ? `Haz la receta entera, vacía el vaso y repite: son ${nT} tandas. Te iré diciendo en cuál vas.` : `Pon las ${nT} ollas de ${fmtNum(plan.olla)} L a la vez y echa en cada una lo que diga cada paso.`}</p>` : ''}
       <ul class="ing-list">${r.ingredientes.map((i) => `
-        <li style="cursor:pointer" data-chk="${esc(i.id)}"><input type="checkbox" ${s.checked?.includes(i.id) ? 'checked' : ''} tabindex="-1"><span class="name">${esc(ingText(i, s.factor))}${i.nota ? `<span class="note">${esc(i.nota)}</span>` : ''}</span></li>`).join('')}
+        <li style="cursor:pointer" data-chk="${esc(i.id)}"><input type="checkbox" ${s.checked?.includes(i.id) ? 'checked' : ''} tabindex="-1"><span class="name">${esc(ingText(i, fT))}${nT > 1 && i.escalar && i.cantidad != null ? `<span class="note">${esc(enTotal(i))}</span>` : ''}${i.nota ? `<span class="note">${esc(i.nota)}</span>` : ''}</span></li>`).join('')}
       </ul></div>
-      <div class="cook-nav"><button class="btn secondary" id="close">Cerrar</button><button class="btn btn-big" id="next">Empezar paso 1</button></div>`;
+      <div class="cook-nav"><button class="btn secondary" id="close">Cerrar</button><button class="btn btn-big" id="next">${seq && t > 0 ? `Seguir con la tanda ${t + 1}` : 'Empezar paso 1'}</button></div>`;
   } else if (s.step >= total) {
     body = `<div class="cook-step done-card"><img class="chef" src="chef.svg" alt="El cocinero"><h2>¡${esc(r.titulo)} terminada!</h2>
       ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}
@@ -1525,12 +1555,13 @@ function viewCook(v) {
   } else {
     const p = r.pasos[s.step];
     const uses = stepIngs(p.texto, r);
-    const tm = Timers.find(r.id, s.step);
+    const tm = Timers.find(r.id, s.step, t);
     const nextP = r.pasos[s.step + 1];
+    const last = s.step === total - 1, moreT = seq && t < nT - 1;
     body = `<div class="cook-step">
-      <div class="num">Paso ${s.step + 1} de ${total}</div>
-      <div class="txt">${stepHTML(p.texto, r, s.factor)}</div>
-      ${uses.length ? `<ul class="uses">${uses.map((i) => `<li>➕ <b>${esc(fmtNum(ingQty(i, s.factor)))} ${esc(i.unidad)}</b> ${esc(i.nombre)}</li>`).join('')}</ul>` : ''}
+      <div class="num">${seq ? `Tanda ${t + 1} de ${nT} · ` : ''}Paso ${s.step + 1} de ${total}${nT > 1 && !seq ? ` · en cada una de las ${nT} ollas` : ''}</div>
+      <div class="txt">${stepHTML(p.texto, r, fT)}</div>
+      ${uses.length ? `<ul class="uses">${uses.map((i) => `<li>➕ <b>${esc(fmtNum(ingQty(i, fT)))} ${esc(i.unidad)}</b> ${esc(i.nombre)}</li>`).join('')}</ul>` : ''}
       ${p.thermomix ? `<div class="tm-panel">
         <div><small>Tiempo</small><b>${p.segundos ? fmtTime(p.segundos) : '—'}</b></div>
         <div><small>Temperatura</small><b>${esc(p.thermomix.temperatura || '—')}</b></div>
@@ -1545,10 +1576,11 @@ function viewCook(v) {
         </div>` : `<button class="btn ok" id="tstart" style="width:100%;margin-top:6px">${ICON.play} Iniciar temporizador ${fmtDur(p.segundos)}</button>`) : ''}
       <button class="btn ghost small" id="adjust" style="margin-top:8px">✏️ Ajustar este paso</button>
       <div id="adjust-box"></div>
-      ${nextP ? `<div class="next-peek">Después: <b>${esc(stepPlain(nextP.texto, r, s.factor).slice(0, 90))}${nextP.texto.length > 90 ? '…' : ''}</b></div>` : ''}
+      ${nextP ? `<div class="next-peek">Después: <b>${esc(stepPlain(nextP.texto, r, fT).slice(0, 90))}${nextP.texto.length > 90 ? '…' : ''}</b></div>`
+        : moreT ? `<div class="next-peek">Después: <b>vaciar el vaso y empezar la tanda ${t + 2} de ${nT}</b></div>` : ''}
     </div>
-    <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="next">${s.step === total - 1 ? 'Terminar' : 'Siguiente'}</button></div>
-    ${s.step < total - 1 ? `<button class="btn ghost small" id="finish" style="width:100%;margin-top:8px">🏁 Dar por terminada ya</button>` : ''}`;
+    <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="next">${last ? (moreT ? `Empezar tanda ${t + 2}` : 'Terminar') : 'Siguiente'}</button></div>
+    ${!last || moreT ? `<button class="btn ghost small" id="finish" style="width:100%;margin-top:8px">🏁 Dar por terminada ya</button>` : ''}`;
   }
 
   v.innerHTML = `${tabs}
@@ -1556,7 +1588,18 @@ function viewCook(v) {
     <div class="progress"><div style="width:${pct}%"></div></div>
     ${body}`;
 
-  const go = (d) => { s.step = Math.max(-1, Math.min(total, s.step + d)); Cook.save(); App.render(); };
+  const go = (d) => {
+    if (seq && d > 0 && s.step === total - 1 && t < nT - 1) {
+      // tanda terminada: a por la siguiente
+      s.tanda = t + 1; s.step = 0;
+      Timers.list.filter((x) => x.rid === r.id && x.done).forEach((x) => Timers.remove(x.id));
+      Cook.save();
+      toast(`Tanda ${t + 2} de ${nT}: vacía el vaso y empieza otra vez`, null, 5000);
+      App.render(); return;
+    }
+    if (seq && d < 0 && s.step === 0 && t > 0) { s.tanda = t - 1; s.step = total - 1; Cook.save(); App.render(); return; }
+    s.step = Math.max(-1, Math.min(total, s.step + d)); Cook.save(); App.render();
+  };
   $$('[data-tab]', v).forEach((b) => b.onclick = () => { Cook.setActive(+b.dataset.tab); App.render(); });
   $('#next', v) && ($('#next', v).onclick = () => go(1));
   $('#prev', v) && ($('#prev', v).onclick = () => go(-1));
@@ -1576,28 +1619,28 @@ function viewCook(v) {
   });
   $('#tstart', v) && ($('#tstart', v).onclick = () => {
     const p = r.pasos[s.step];
-    Timers.start(p.segundos, r.titulo, { rid: r.id, step: s.step, sub: `Paso ${s.step + 1}` });
+    Timers.start(p.segundos, r.titulo, { rid: r.id, step: s.step, tanda: t, sub: `${seq ? `Tanda ${t + 1} · ` : ''}Paso ${s.step + 1}` });
     App.render(true);
   });
   $$('[data-tadd]', v).forEach((b) => b.onclick = () => { Timers.add(b.dataset.tadd, 60); App.render(true); });
   $$('[data-ttog]', v).forEach((b) => b.onclick = () => { Timers.toggle(b.dataset.ttog); App.render(true); });
   $$('[data-tdel]', v).forEach((b) => b.onclick = () => { Timers.remove(b.dataset.tdel); App.render(true); });
   $('#finish', v) && ($('#finish', v).onclick = () => {
-    Timers.list.filter((t) => t.rid === r.id).forEach((t) => Timers.remove(t.id));
+    Timers.list.filter((x) => x.rid === r.id).forEach((x) => Timers.remove(x.id));
     s.step = total; Cook.save(); App.render();
   });
-  $('#adjust', v) && ($('#adjust', v).onclick = () => adjustStep($('#adjust-box', v), r, s));
+  $('#adjust', v) && ($('#adjust', v).onclick = () => adjustStep($('#adjust-box', v), r, s, fT));
 }
 
 /* Ajuste rápido de un paso mientras se cocina: crea una versión nueva */
-function adjustStep(box, r, s) {
+function adjustStep(box, r, s, f = s.factor) {
   if (box.innerHTML) { box.innerHTML = ''; return; }
   const k = s.step, p = r.pasos[k];
   const uses = stepIngs(p.texto, r);
   const editable = p.texto.replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, id) => { const i = r.ingredientes.find((x) => x.id === id); return i ? `«${i.nombre}»` : ''; });
   box.innerHTML = `<div class="adjust">
     <label class="field"><span>Qué hay que hacer</span><textarea id="aj-txt">${esc(editable)}</textarea></label>
-    ${uses.map((i) => `<div class="row"><span class="grow">${esc(i.nombre)}</span><input class="aj-q" data-id="${esc(i.id)}" inputmode="decimal" style="width:90px;text-align:right" value="${fmtNum(ingQty(i, s.factor))}"><span class="muted small" style="width:70px">${esc(i.unidad)}</span></div>`).join('')}
+    ${uses.map((i) => `<div class="row"><span class="grow">${esc(i.nombre)}</span><input class="aj-q" data-id="${esc(i.id)}" inputmode="decimal" style="width:90px;text-align:right" value="${fmtNum(ingQty(i, f))}"><span class="muted small" style="width:70px">${esc(i.unidad)}</span></div>`).join('')}
     <div class="row"><span class="grow">Tiempo</span><input id="aj-min" inputmode="numeric" style="width:70px;text-align:center" placeholder="min" value="${p.segundos ? Math.floor(p.segundos / 60) : ''}"> min <input id="aj-seg" inputmode="numeric" style="width:64px;text-align:center" placeholder="s" value="${p.segundos % 60 || ''}"> s</div>
     <input id="aj-nota" placeholder="Motivo (opcional): estaba soso, faltaba tiempo…">
     <div class="row"><button class="btn secondary" id="aj-x">Cancelar</button><button class="btn grow" id="aj-ok">Guardar cambio</button></div>
@@ -1612,7 +1655,7 @@ function adjustStep(box, r, s) {
     nr.pasos[k].segundos = (parseNum($('#aj-min', box).value) || 0) * 60 + (parseNum($('#aj-seg', box).value) || 0);
     $$('.aj-q', box).forEach((inp) => {
       const i = nr.ingredientes.find((x) => x.id === inp.dataset.id); const val = parseNum(inp.value);
-      if (i && val != null) i.cantidad = i.escalar ? Math.round((val / s.factor) * 1000) / 1000 : val;
+      if (i && val != null) i.cantidad = i.escalar ? Math.round((val / f) * 1000) / 1000 : val;
     });
     nr.notaCambio = `Mientras cocinaba (paso ${k + 1})` + ($('#aj-nota', box).value.trim() ? ': ' + $('#aj-nota', box).value.trim() : '');
     if (!recipeChanged(r, nr)) { box.innerHTML = ''; return; }

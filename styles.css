@@ -435,3 +435,41 @@ details.adv h3 { margin-top: 8px; font-size: 16px; }
 .print-recipe li { margin-bottom: 4px; }
 .print-recipe .cols { display: grid; grid-template-columns: 1fr 1.6fr; gap: 20px; }
 @media (max-width: 600px) { .print-recipe .cols { grid-template-columns: 1fr; } }
+
+/* Tandas: Thermomix y ollas */
+.card.tandas { border-left: 5px solid #d9822b; margin-top: 8px; }
+.card.tandas > b:first-child { display: block; margin-bottom: 4px; }
+.card.tandas p { margin: 0 0 8px; font-size: 15px; }
+.card.tandas p.muted { font-size: 14px; }
+.tandas-ok { margin: 8px 2px 0; font-size: 14px; color: var(--muted); }
+.linkbtn { background: none; border: 0; padding: 0; min-height: 0; font: inherit; font-size: 14px; color: var(--accent-2); text-decoration: underline; cursor: pointer; }
+.ing-list .note.tanda-q { color: var(--amber); font-weight: 600; }
+
+/* Asistente por voz */
+.voice-bar { display: flex; align-items: center; gap: 14px; padding: 14px 16px; margin-bottom: 10px; background: var(--accent); color: var(--on-accent); border-radius: 18px; box-shadow: var(--shadow); text-decoration: none; }
+.voice-bar:active { background: var(--accent-2); }
+.voice-bar .vb-mic { width: 56px; height: 56px; flex: 0 0 56px; border-radius: 50%; background: rgba(255, 255, 255, .22); display: grid; place-items: center; }
+.voice-bar .vb-mic svg { width: 30px; height: 30px; }
+.voice-bar b { display: block; font-size: 18px; }
+.voice-bar small { display: block; font-size: 14px; opacity: .92; margin-top: 2px; }
+.voz-ej { display: grid; gap: 10px; }
+.voz-ej b { display: block; }
+.voz-ej .ej { display: block; width: 100%; text-align: left; background: var(--surface-2); color: var(--text); border: 0; border-radius: 10px; padding: 8px 10px; margin-top: 8px; font: inherit; font-size: 14px; cursor: pointer; }
+.accion { margin-top: 10px; }
+.accion .acc-head { gap: 10px; flex-wrap: nowrap; font-size: 16px; cursor: pointer; }
+.accion .acc-ico { font-size: 20px; }
+.accion .acc-body { margin: 8px 0 0 32px; }
+.accion.off .acc-body, .accion.off .acc-head b { opacity: .5; }
+.accion.resp { background: var(--accent-soft); }
+.hechos { margin: 0; padding-left: 20px; } .hechos li { margin: 4px 0; }
+@media (min-width: 700px) { .voz-ej { grid-template-columns: 1fr 1fr; } }
+.accion .tags span { font-size: 14px; padding: 3px 10px; }
+.cambios { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.cambios li { border-radius: 8px; background: var(--surface-2); }
+.cambios li.add { background: var(--ok-soft); }
+.cambios li.del { background: #f6dcd8; }
+@media (prefers-color-scheme: dark) { .cambios li.del { background: #3f2522; } }
+.cambios label { display: flex; align-items: center; gap: 8px; padding: 6px 8px; font-size: 15px; cursor: pointer; }
+.cambios label i { font-style: normal; font-weight: 700; flex: 0 0 18px; text-align: center; }
+.cambios label span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cambios small { color: var(--muted); font-size: 13px; }
