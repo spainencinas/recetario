@@ -7,7 +7,8 @@
 
 const DEFAULT_CATS = ['Entrantes', 'Ensaladas', 'Sopas y cremas', 'Arroces', 'Pasta', 'Legumbres', 'Verduras', 'Carnes', 'Pescados y mariscos', 'Huevos', 'Postres', 'Panes y masas', 'Salsas', 'Thermomix'];
 const nowISO = () => new Date().toISOString();
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const localISO = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); // fecha local, no UTC
+const todayStr = () => localISO(new Date());
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').trim();
 
 /* ---------------- Datos compartidos (se guardan en OneDrive: _datos.json) ---------------- */
@@ -31,7 +32,7 @@ const Shared = {
   remove(k, id) { const it = (this.data[k] || []).find((x) => x.id === id); if (it) { it._del = true; it.mod = nowISO(); this.touch(); } },
   merge(remote) {
     const d = this.data;
-    for (const k of ['eventos', 'compra', 'familia', 'menus']) {
+    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario']) {
       const map = new Map((d[k] || []).map((x) => [x.id, x]));
       for (const r of remote[k] || []) { const l = map.get(r.id); if (!l || (r.mod || '') > (l.mod || '')) map.set(r.id, r); }
       // limpiar borrados antiguos
@@ -40,6 +41,7 @@ const Shared = {
     }
     if ((remote.catMod || '') > (d.catMod || '')) { d.categorias = remote.categorias || d.categorias; d.catMod = remote.catMod; }
     if ((remote.saludMod || '') > (d.saludMod || '')) { d.salud = remote.salud || d.salud; d.saludMod = remote.saludMod; }
+    if ((remote.cfgMod || '') > (d.cfgMod || '')) { d.cfg = Object.assign({}, d.cfg, remote.cfg || {}); d.cfgMod = remote.cfgMod; }
   },
   async sync() {
     if (!Auth.connected() || !Folder.get()) return;
@@ -90,7 +92,7 @@ Recetas: ${JSON.stringify(list.map((r) => ({ id: r.id, titulo: r.titulo, ingredi
 Devuelve SOLO JSON: {"asignaciones": [{"id": "...", "categoria": "..."}]}`;
     return this.call([{ text: prompt }], { timeout: 90000 });
   },
-  async menu(semana, nivel, extra) {
+  async menu({ semana, nivel, extra }) {
     const pasados = Shared.list('menus').filter((m) => m.semana < semana).sort((a, b) => b.semana.localeCompare(a.semana)).slice(0, 3);
     const opiniones = pasados.flatMap((m) => m.dias.flatMap((d) => ['comida', 'cena'].map((k) => d[k]).filter((c) => c && c.voto).map((c) => `${c.titulo}: ${c.voto === 1 ? 'les gustó' : 'no les gustó'}`)));
     const prompt = `Eres nutricionista infantil y cocinero de casa en España. Diseña el menú de comidas y cenas de 7 días (lunes a domingo, semana del ${semana}) para esta familia.
@@ -104,7 +106,7 @@ Recetario: ${JSON.stringify(recetarioResumen())}
 Para cada plato puntúa "salud" (1-5) y "gusto" de los niños (1-5) y da un "truco" corto (cómo hacerlo más sano o más atractivo para los niños).
 Devuelve SOLO JSON:
 {"resumen": "2 frases sobre el enfoque de esta semana y el pequeño paso hacia lo saludable",
- "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "..."}, "cena": {...}}]}`;
+ "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "...", "descongelar": ""}, "cena": {...}}]}`;
     return this.call([{ text: prompt }], { timeout: 120000 });
   },
   async recipeFromIdea(titulo, raciones, truco) {
@@ -125,8 +127,9 @@ const RUNNERS = {
   voz: (i) => Gemini.fromAudio(i.b64, i.mime),
   idea: (i) => Gemini.recipeFromIdea(i.titulo, i.raciones, i.truco),
   nevera: (i) => Gemini.fridge(i.imgs, i.prefs),
-  menu: (i) => Gemini.menu(i.semana, i.nivel, i.extra),
+  menu: (i) => Gemini.menu(i),
 };
+const JOB_OPENERS = {}; // tipos de tarea añadidos por otros módulos
 const Jobs = {
   list: [], watching: null, waiters: new Map(),
   async init() {
@@ -163,8 +166,9 @@ const Jobs = {
         return;
       }
     }
-    if (j.tipo === 'voz') delete j.input.b64; // no guardar audios grandes
-    if (j.tipo === 'nevera') j.input.imgs = [];
+    if (j.input.b64) delete j.input.b64; // no guardar audios ni fotos grandes
+    if (j.input.imgs) j.input.imgs = [];
+    if (j.input.fotos) j.input.fotos = [];
     this.save(j); this.badge();
     const watched = this.watching === j.id && document.getElementById('wk-' + j.id);
     if (!watched && j.estado === 'hecho') {
@@ -177,6 +181,7 @@ const Jobs = {
   remove(id) { this.list = this.list.filter((x) => x.id !== id); DB.del('jobs', id).catch(() => {}); this.badge(); },
   retry(j) { j.estado = 'trabajando'; j.error = ''; this.save(j); this.badge(); this.exec(j); },
   open(j) {
+    if (JOB_OPENERS[j.tipo]) return JOB_OPENERS[j.tipo](j);
     if (['url', 'texto', 'voz', 'idea'].includes(j.tipo)) {
       const r = normalizeRecipe(j.result);
       if (j.tipo === 'url' && !r.fuente) r.fuente = j.input.url;
@@ -227,7 +232,7 @@ function viewJobs(v) {
   ${L.length ? L.map((j) => `<div class="card row" style="margin-bottom:10px">
     <div class="grow"><b>${esc(j.label)}</b><div class="muted small">${j.estado === 'trabajando' ? '⏳ Trabajando…' : j.estado === 'hecho' ? '✓ Terminada' : '⚠ ' + esc(j.error || 'Error')}</div></div>
     ${j.estado === 'hecho' ? `<button class="btn small" data-open="${j.id}">Ver</button>` : ''}
- ${j.estado === 'error' && !['voz', 'nevera'].includes(j.tipo) ? `<button class="btn small secondary" data-retry="${j.id}">Reintentar</button>` : ''}
+ ${j.estado === 'error' && !['voz', 'nevera', 'inv_voz', 'inv_fotos'].includes(j.tipo) ? `<button class="btn small secondary" data-retry="${j.id}">Reintentar</button>` : ''}
     <button class="btn small danger" data-del="${j.id}">${ICON.x}</button></div>`).join('') : '<div class="empty"><p>No hay tareas.</p></div>'}`;
   const find = (id) => Jobs.list.find((j) => j.id === id);
   $$('[data-open]', v).forEach((b) => b.onclick = () => Jobs.open(find(b.dataset.open)));
@@ -295,13 +300,16 @@ function viewPlans(v, [tab]) {
 }
 
 /* --- Familia --- */
+const COME_TXT = { '0.4': 'muy poco (ración de niño pequeño)', '0.6': 'poco (ración infantil)', '0.8': 'algo menos que un adulto', '1': 'normal (ración de adulto)', '1.25': 'bastante', '1.5': 'mucho' };
 function viewFamily(v) {
   App.setTitle('Planes', false);
   const fam = Shared.list('familia');
   v.innerHTML = plansTabs('familia') + `
-    <p class="muted small">Cuenta qué le gusta y qué no a cada uno. La IA lo usa para el menú semanal, las ideas de la nevera y los consejos.</p>
+    <p class="muted small">Cuenta qué le gusta y qué no a cada uno, y cuánto come. Con eso calculo las raciones y la IA prepara el menú, las ideas y la compra.</p>
+    ${racionesCasa() ? `<div class="card small" style="margin-bottom:10px">🍽 En casa coméis unas <b>${fmtNum(racionesCasa())} raciones</b> por comida.</div>` : ''}
     ${fam.map((p) => `<div class="card" style="margin-bottom:10px"><div class="row"><b class="grow">${esc(p.nombre)}${p.edad ? ` <span class="muted small">· ${esc(p.edad)} años</span>` : ''}</b>
       <button class="btn small secondary" data-edit="${p.id}">Editar</button></div>
+      <div class="small muted">🍽 Come ${esc(COME_TXT[String(parseNum(p.come) || comeDefault(p))] || 'normal')}</div>
       ${p.gusta ? `<div class="small">😋 ${esc(p.gusta)}</div>` : ''}${p.noGusta ? `<div class="small">🙅 ${esc(p.noGusta)}</div>` : ''}${p.alergias ? `<div class="small" style="color:var(--danger)">⚠ ${esc(p.alergias)}</div>` : ''}</div>`).join('')}
     <div id="form"></div>
     <button class="btn" id="add" style="width:100%">+ Añadir persona</button>`;
@@ -312,12 +320,13 @@ function viewFamily(v) {
       <label class="field"><span>Le gusta</span><textarea id="fg" placeholder="Pasta, hamburguesas, pollo empanado, fresas…">${esc(p.gusta)}</textarea></label>
       <label class="field"><span>No le gusta</span><textarea id="fx" placeholder="Pescado con espinas, verdura cocida, cebolla…">${esc(p.noGusta)}</textarea></label>
       <label class="field"><span>Alergias o intolerancias</span><input id="fa" value="${esc(p.alergias)}" placeholder="Ninguna"></label>
+      <label class="field"><span>Cuánto come</span><select id="fco">${Object.entries(COME_TXT).map(([k, l]) => `<option value="${k}" ${String(parseNum(p.come) || comeDefault(p)) === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <div class="row"><button class="btn danger" id="fdel">${ICON.trash}</button><button class="btn secondary" id="fc">Cancelar</button><button class="btn grow" id="fs">Guardar</button></div></div>`;
     $('#add', v).hidden = true;
     $('#fc', v).onclick = () => App.render(true);
     $('#fdel', v).onclick = () => { if (Shared.get('familia', p.id) && confirm(`¿Quitar a ${p.nombre}?`)) Shared.remove('familia', p.id); App.render(true); };
     $('#fs', v).onclick = () => {
-      Object.assign(p, { nombre: $('#fn', v).value.trim(), edad: $('#fe', v).value.trim(), gusta: $('#fg', v).value.trim(), noGusta: $('#fx', v).value.trim(), alergias: $('#fa', v).value.trim() });
+      Object.assign(p, { nombre: $('#fn', v).value.trim(), edad: $('#fe', v).value.trim(), gusta: $('#fg', v).value.trim(), noGusta: $('#fx', v).value.trim(), alergias: $('#fa', v).value.trim(), come: parseNum($('#fco', v).value) });
       if (!p.nombre) return toast('Pon un nombre');
       Shared.upsert('familia', p); App.render(true);
     };
@@ -328,11 +337,13 @@ function viewFamily(v) {
 }
 
 /* --- Menú semanal --- */
-function mondayOf(d) { d = new Date(d); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return d.toISOString().slice(0, 10); }
-function addDays(s, n) { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function mondayOf(d) { d = new Date(d); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return localISO(d); }
+function addDays(s, n) { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return localISO(d); }
 function stars(n, cls = '') { n = Math.round(n || 0); return `<span class="stars ${cls}">${'★'.repeat(n)}<span class="off">${'★'.repeat(Math.max(0, 5 - n))}</span></span>`; }
 function saveMenu(input, res) {
+  const prevM = Shared.get('menus', 'm' + input.semana);
   const m = { id: 'm' + input.semana, semana: input.semana, nivel: input.nivel, resumen: res.resumen || '', dias: (res.dias || []).slice(0, 7).map((d, i) => ({ fecha: addDays(input.semana, i), dia: d.dia, comida: d.comida || null, cena: d.cena || null })) };
+  if (prevM) m.dias.forEach((d, i) => ['comida', 'cena'].forEach((k) => { const o = prevM.dias[i]?.[k]; if (o && d[k] && o.titulo === d[k].titulo && o.voto) d[k].voto = o.voto; }));
   Shared.upsert('menus', m);
   const s = Shared.data.salud; s.nivel = input.nivel; Shared.data.saludMod = nowISO(); Shared.touch();
 }
@@ -356,21 +367,25 @@ function viewMenu(v) {
         <div class="row small muted"><span class="grow">😋 Lo que más les gusta</span><span>🥦 Muy saludable</span></div></div>
       <label class="row small" style="gap:8px"><input type="checkbox" id="auto" ${sal.auto ? 'checked' : ''}> Subir medio punto de salud cada semana (hasta ${sal.objetivo || 4.5} ★) para cambiar el hábito poco a poco</label>
       <input id="extra" placeholder="Peticiones para esta semana (opcional): poco tiempo el martes, cena ligera…">
+      <a class="small" href="#/ajustes" style="color:var(--muted)">🍲 Costumbres: ${esc((Shared.cfg ? Shared.cfg().patrones : []).join(' · ') || 'ninguna')} <u>editar</u></a>
       <button class="btn btn-big" id="gen" ${running ? 'disabled' : ''}>${running ? '⏳ Preparando el menú…' : m ? '✨ Rehacer el menú de esta semana' : '✨ Generar menú de la semana'}</button>
       ${!Gemini.key() ? '<p class="muted small">Necesita la clave de Gemini (Ajustes).</p>' : ''}
     </div>
     ${m ? `<div class="card" style="margin-top:12px"><div class="row"><span class="grow small">Salud media ${stars(avg('salud'))}</span><span class="small">Gusto niños ${stars(avg('gusto'), 'kid')}</span></div>${m.resumen ? `<p class="small" style="margin:8px 0 0">💡 ${esc(m.resumen)}</p>` : ''}</div>
-      ${m.dias.map((d, i) => `<div class="day ${d.fecha === todayStr() ? 'today' : ''}"><div class="dname">${esc(d.dia || '')} <span class="muted small">${fmtW(d.fecha)}</span></div>
+      <div class="menu-days">${m.dias.map((d, i) => `<div class="day ${d.fecha === todayStr() ? 'today' : ''}"><div class="dname">${esc(d.dia || '')} <span class="muted small">${fmtW(d.fecha)}</span></div>
         ${['comida', 'cena'].map((k) => d[k] ? `<div class="meal">
           <div class="row"><span class="mk">${k === 'comida' ? '☀️' : '🌙'}</span><b class="grow">${d[k].id && Store.get(d[k].id) ? `<a href="#/receta/${d[k].id}">${esc(d[k].titulo)}</a>` : esc(d[k].titulo)}</b></div>
           <div class="row small"><span>🥦 ${stars(d[k].salud)}</span><span>😋 ${stars(d[k].gusto, 'kid')}</span></div>
           ${d[k].truco ? `<div class="small muted">💡 ${esc(d[k].truco)}</div>` : ''}
+          ${d[k].descongelar ? `<div class="small thaw">❄️ La noche antes, saca del congelador: ${esc(d[k].descongelar)}</div>` : ''}
           <div class="row" style="margin-top:6px">
             <button class="btn small ${d[k].voto === 1 ? 'ok' : 'secondary'}" data-vote="${i}:${k}:1">👍 Les gustó</button>
             <button class="btn small ${d[k].voto === -1 ? '' : 'secondary'}" data-vote="${i}:${k}:-1">👎</button>
+            ${Gemini.key() ? `<button class="btn small secondary" data-alt="${i}:${k}">🔄 Cambiar</button>` : ''}
             ${d[k].id && Store.get(d[k].id) ? '' : `<button class="btn small secondary" data-idea="${i}:${k}">📝 Crear receta</button>`}
-          </div></div>` : '').join('')}</div>`).join('')}
-      <div class="row" style="margin-top:12px"><button class="btn secondary grow" id="shop">🛒 Ingredientes a la compra</button><button class="btn secondary grow" id="pdf">📤 Compartir PDF</button></div>` : ''}`;
+          </div></div>` : '').join('')}</div>`).join('')}</div>
+      <div class="row" style="margin-top:12px"><button class="btn secondary grow" id="shop">🛒 Ingredientes a la compra</button><button class="btn secondary grow" id="pdf">📤 Compartir PDF</button></div>
+      ${Gemini.key() ? '<button class="btn secondary" id="rework" style="width:100%;margin-top:8px">🔄 Reajustar con lo que hay en el inventario</button>' : ''}` : ''}`;
   $('#pw', v).onclick = () => { App.menuWeek = addDays(semana, -7); App.render(true); };
   $('#nw', v).onclick = () => { App.menuWeek = addDays(semana, 7); App.render(true); };
   $('#lvl', v).oninput = (e) => { nivel = +e.target.value; e.target.previousElementSibling.querySelector('span:last-child').innerHTML = stars(nivel); };
@@ -389,16 +404,49 @@ function viewMenu(v) {
   $$('[data-idea]', v).forEach((b) => b.onclick = () => {
     const [i, k] = b.dataset.idea.split(':'); const c = m.dias[+i][k];
     if (!Gemini.key()) return (location.hash = '#/ajustes');
-    Jobs.start('idea', 'Receta: ' + c.titulo, { titulo: c.titulo, raciones: Math.max(2, Shared.list('familia').length || 4), truco: c.truco });
+    Jobs.start('idea', 'Receta: ' + c.titulo, { titulo: c.titulo, raciones: racionesCasa() || 4, truco: c.truco });
     toast('Escribiendo la receta… te aviso al terminar');
   });
   $('#shop', v).onclick = () => {
-    const rs = m.dias.flatMap((d) => [d.comida, d.cena]).filter((c) => c && c.id && Store.get(c.id)).map((c) => ({ rid: c.id, raciones: Math.max(2, Shared.list('familia').length || 4) }));
+    const rs = m.dias.filter((d) => d.fecha >= todayStr()).flatMap((d) => [d.comida, d.cena]).filter((c) => c && c.id && Store.get(c.id)).map((c) => ({ rid: c.id, raciones: racionesCasa() || 4 }));
     const n = addToShopping(rs, 'Menú ' + fmtW(semana));
     const nuevos = m.dias.flatMap((d) => [d.comida, d.cena]).filter((c) => c && !(c.id && Store.get(c.id)));
     toast(`${n} ingredientes añadidos${nuevos.length ? `. ${nuevos.length} platos no están en el recetario: créalos con "Crear receta" para sumar sus ingredientes` : ''}`, null, 7000);
   };
   $('#pdf', v).onclick = () => Pdf.shareMenu(m);
+  $('#rework', v) && ($('#rework', v).onclick = () => { reworkMenu(); App.render(true); });
+  $$('[data-alt]', v).forEach((b) => b.onclick = () => { const [i, k] = b.dataset.alt.split(':'); changeDish(m, +i, k); });
+}
+// Cambiar un plato del menú: la IA propone alternativas
+function changeDish(m, i, k) {
+  const d = m.dias[i], cur = d[k];
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card"><h3>Cambiar ${k === 'comida' ? 'la comida' : 'la cena'} del ${esc(d.dia || '')}</h3>
+    <p class="small muted" style="margin:0">Ahora: ${esc(cur?.titulo || '—')}</p>
+    <input id="mot" placeholder="¿Por qué? (opcional): algo más rápido, sin pescado, que les guste más…">
+    <button class="btn" id="find">✨ Buscar alternativas</button>
+    <div id="opts"></div>
+    <button class="btn secondary" id="cx">Cerrar</button></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  box.onclick = (e) => { if (e.target === box) close(); };
+  $('#cx', box).onclick = close;
+  $('#find', box).onclick = async () => {
+    const b = $('#find', box); b.disabled = true; b.textContent = 'Pensando…';
+    $('#opts', box).innerHTML = '<div class="spinner" style="width:28px;height:28px"></div>';
+    try {
+      const res = await Gemini.alternatives(m, i, k, $('#mot', box).value.trim());
+      const ops = (res.opciones || []).filter((o) => o && o.titulo);
+      $('#opts', box).innerHTML = ops.map((o, n) => `<button class="add-opt" data-op="${n}"><div class="ico">🍽</div><div><b>${esc(o.titulo)}</b><span>🥦 ${'★'.repeat(Math.round(o.salud || 0))} · 😋 ${'★'.repeat(Math.round(o.gusto || 0))}${o.truco ? ' · ' + esc(o.truco) : ''}</span></div></button>`).join('') || '<p class="muted small">No han llegado propuestas. Prueba otra vez.</p>';
+      $$('[data-op]', box).forEach((x) => x.onclick = () => {
+        d[k] = { ...ops[+x.dataset.op], voto: 0 };
+        if (d[k].id && !Store.get(d[k].id)) d[k].id = null;
+        Shared.upsert('menus', m); close(); toast('Plato cambiado'); App.render(true);
+      });
+    } catch (e) { $('#opts', box).innerHTML = `<p class="small" style="color:var(--danger)">${esc(e.message)}</p>`; }
+    b.disabled = false; b.textContent = '✨ Buscar otras';
+  };
 }
 
 /* --- Eventos --- */
@@ -480,96 +528,22 @@ function pickEvent(rid, raciones) {
   $('#pnew', box).onclick = () => { const n = $('#pn', box).value.trim(); if (!n) return toast('Ponle nombre al evento'); add({ id: uid(), nombre: n, fecha: $('#pf', box).value, invitados: '', recetas: [], notas: '' }); };
 }
 
-/* ---------------- Lista de la compra ---------------- */
-function addToShopping(recs, origen) {
-  const sum = new Map();
-  for (const x of recs) {
-    const r = Store.get(x.rid); if (!r) continue;
-    const f = (x.raciones || r.raciones) / r.raciones;
-    for (const i of r.ingredientes) {
-      const key = norm(i.nombre) + '|' + norm(i.unidad);
-      const cur = sum.get(key) || { nombre: i.nombre, unidad: i.unidad, q: null };
-      const q = ingQty(i, f);
-      if (q != null) cur.q = (cur.q || 0) + q;
-      sum.set(key, cur);
-    }
-  }
-  const have = new Set(Shared.list('compra').filter((c) => !c.hecho).map((c) => norm(c.texto)));
-  let n = 0;
-  for (const c of sum.values()) {
-    const texto = c.q ? `${fmtNum(c.q)}${c.unidad ? ' ' + c.unidad : ''} ${c.nombre}` : c.nombre;
-    if (have.has(norm(texto))) continue;
-    Shared.data.compra.push({ id: uid(), texto, hecho: false, origen, mod: nowISO() }); n++;
-  }
-  Shared.touch();
-  return n;
-}
-function addTextsToShopping(list, origen) {
-  const have = new Set(Shared.list('compra').filter((c) => !c.hecho).map((c) => norm(c.texto)));
-  let n = 0;
-  for (const t of list) { if (!t || have.has(norm(t))) continue; Shared.data.compra.push({ id: uid(), texto: t, hecho: false, origen, mod: nowISO() }); n++; }
-  Shared.touch(); return n;
-}
-function viewShopping(v) {
-  App.setTitle('Lista de la compra', false);
-  const items = Shared.list('compra');
-  const pend = items.filter((c) => !c.hecho), done = items.filter((c) => c.hecho);
-  const row = (c) => `<li class="${c.hecho ? 'done' : ''}" data-tg="${c.id}"><span class="box">${c.hecho ? '✓' : ''}</span><span class="grow">${esc(c.texto)}${c.origen ? `<span class="note">${esc(c.origen)}</span>` : ''}</span><button class="icon-btn" data-rm="${c.id}" aria-label="Quitar">${ICON.x}</button></li>`;
-  v.innerHTML = `<a class="add-opt" href="#/nevera" style="margin-bottom:12px"><div class="ico">📷</div><div><b>Foto de la nevera</b><span>Te digo qué falta y qué puedes cocinar</span></div></a>
-    <div class="row"><input id="ni" class="grow" placeholder="Añadir: 1 kg de tomates"><button class="btn" id="na">Añadir</button></div>
-    <ul class="shop">${pend.map(row).join('') || '<p class="muted small" style="padding:10px 2px">La lista está vacía.</p>'}</ul>
-    ${done.length ? `<div class="section-title">En el carro (${done.length})</div><ul class="shop">${done.map(row).join('')}</ul>` : ''}
-    <div class="row" style="margin-top:14px"><button class="btn secondary grow" id="share" ${pend.length ? '' : 'disabled'}>📤 Compartir lista</button><button class="btn secondary grow" id="clear" ${done.length ? '' : 'disabled'}>Quitar lo comprado</button></div>
-    <p class="muted small">La lista se comparte con tu mujer a través de OneDrive.</p>`;
-  const add = () => { const t = $('#ni', v).value.trim(); if (!t) return; Shared.data.compra.push({ id: uid(), texto: t, hecho: false, origen: '', mod: nowISO() }); Shared.touch(); App.render(true); $('#ni').focus(); };
-  $('#na', v).onclick = add; $('#ni', v).onkeydown = (e) => e.key === 'Enter' && add();
-  $$('[data-tg]', v).forEach((li) => li.onclick = (e) => { if (e.target.closest('[data-rm]')) return; const c = Shared.get('compra', li.dataset.tg); c.hecho = !c.hecho; Shared.upsert('compra', c); App.render(true); });
-  $$('[data-rm]', v).forEach((b) => b.onclick = () => { Shared.remove('compra', b.dataset.rm); App.render(true); });
-  $('#clear', v).onclick = () => { done.forEach((c) => { c._del = true; c.mod = nowISO(); }); Shared.touch(); App.render(true); };
-  $('#share', v).onclick = async () => {
-    const txt = '🛒 Lista de la compra\n' + pend.map((c) => '• ' + c.texto).join('\n');
-    try { if (navigator.share) await navigator.share({ title: 'Lista de la compra', text: txt }); else { await navigator.clipboard.writeText(txt); toast('Lista copiada'); } } catch {}
-  };
-}
+/* La lista de la compra está en casa.js */
 
 /* ---------------- Foto de la nevera ---------------- */
 function viewFridge(v, [mode]) {
-  App.setTitle('Foto de la nevera', true);
+  App.setTitle('Ideas para cocinar', true);
   const last = ls.get('nevera_last');
-  const running = Jobs.list.find((j) => j.tipo === 'nevera' && j.estado === 'trabajando');
-  if (running) {
-    v.innerHTML = `<div class="center" style="padding:40px 10px"><div class="spinner"></div><p>Mirando tu nevera…</p><p class="small">Puedes usar otra parte de la app; te aviso al terminar.</p></div>`;
-    return;
-  }
-  if (last && mode !== 'nueva') return fridgeResult(v, last);
-  const imgs = [];
-  v.innerHTML = `<div class="card stack">
-    <p class="small" style="margin:0">Haz una o varias fotos de la nevera, el congelador o la despensa. La IA verá qué tienes, te propondrá recetas (del recetario y nuevas) y una lista de la compra.</p>
-    <div class="photos" id="ph"><label class="ph add">${ICON.cam}<input type="file" accept="image/*" capture="environment" hidden id="fi"></label></div>
-    <label class="btn ghost small">o elegir de la galería<input type="file" accept="image/*" multiple hidden id="fg"></label>
-    <input id="pref" placeholder="Para cuántos, algo rápido, sin horno… (opcional)">
-    <button class="btn btn-big" id="go" disabled>✨ Ver qué puedo cocinar</button>
-    ${!Gemini.key() ? '<p class="muted small">Necesita la clave de Gemini (Ajustes).</p>' : ''}
-  </div>`;
-  const add = async (files) => {
-    for (const f of files) {
-      if (imgs.length >= 4) break;
-      try { const blob = await resizeImage(f, 1280, 0.8); imgs.push(await blobToBase64(blob)); const u = URL.createObjectURL(blob); $('#ph', v).insertAdjacentHTML('afterbegin', `<div class="ph" style="background-image:url('${u}')"></div>`); } catch (e) { toast(e.message); }
-    }
-    $('#go', v).disabled = !imgs.length;
-  };
-  $('#fi', v).onchange = (e) => add(e.target.files);
-  $('#fg', v).onchange = (e) => add(e.target.files);
-  $('#go', v).onclick = () => {
-    if (!Gemini.key()) return (location.hash = '#/ajustes');
-    ls.del('nevera_last');
-    runJobInView(v, 'nevera', 'Ideas con tu nevera', { imgs: imgs.slice(), prefs: $('#pref', v).value.trim() }, 'Mirando tu nevera…');
-  };
+  const running = Jobs.list.find((j) => ['nevera', 'gastar'].includes(j.tipo) && j.estado === 'trabajando');
+  if (running) { v.innerHTML = '<div class="center" style="padding:40px 10px"><div class="spinner"></div><p>Pensando qué puedes cocinar…</p><p class="small">Puedes usar otra parte de la app; te aviso al terminar.</p></div>'; return; }
+  if (!last || mode === 'nueva') { location.replace('#/inventario/fotos'); return; }
+  fridgeResult(v, last);
 }
 function fridgeResult(v, res) {
   const ideas = res.ideas || [], del = (res.del_recetario || []).filter((x) => Store.get(x.id));
   v.innerHTML = `
-    ${res.detectado?.length ? `<div class="card"><b>He visto</b><div class="tags" style="margin-top:6px">${res.detectado.map((x) => `<span>${esc(x)}</span>`).join('')}</div></div>` : ''}
+    ${res.congelar?.length ? `<div class="card alert-card"><b>❄️ Conviene congelar ya</b>${res.congelar.map((x) => `<div class="small">${esc(x)}</div>`).join('')}</div>` : ''}
+    ${res.detectado?.length && !res.inventario ? `<div class="card"><b>He visto</b><div class="tags" style="margin-top:6px">${res.detectado.map((x) => `<span>${esc(x)}</span>`).join('')}</div></div>` : ''}
     ${del.length ? `<div class="section-title">Con tu recetario</div>${del.map((x) => `<a class="hist-link" href="#/receta/${x.id}"><span>📖</span><div class="grow"><b>${esc(Store.get(x.id).titulo)}</b>${x.faltan?.length ? `<div class="muted small">Falta: ${esc(x.faltan.join(', '))}</div>` : '<div class="small" style="color:var(--ok)">Tienes todo</div>'}</div><span class="muted">›</span></a>`).join('')}` : ''}
     ${ideas.length ? `<div class="section-title">Ideas nuevas</div>${ideas.map((it, n) => { const r = normalizeRecipe(it.receta || {}); return `<div class="card tip">
       <b>${esc(r.titulo)}</b><p class="small muted" style="margin:4px 0">${esc(it.por_que || r.descripcion)}</p>
@@ -577,7 +551,7 @@ function fridgeResult(v, res) {
       <details><summary class="small" style="cursor:pointer;color:var(--accent-2)">Ver receta</summary><ul class="small">${r.ingredientes.map((i) => `<li>${esc(ingText(i, 1))}</li>`).join('')}</ul><ol class="small">${r.pasos.map((p) => `<li>${esc(stepPlain(p.texto, r, 1))}</li>`).join('')}</ol></details>
       <div class="row" style="margin-top:8px"><button class="btn small secondary" data-save="${n}">💾 Guardar en recetario</button><button class="btn small" data-cook="${n}">👩‍🍳 Cocinar</button></div></div>`; }).join('')}` : ''}
     ${res.compra?.length ? `<div class="section-title">Lista de la compra sugerida</div><div class="card"><ul class="small">${res.compra.map((c) => `<li>${esc(c)}</li>`).join('')}</ul><button class="btn secondary" id="tocart" style="width:100%">🛒 Añadir a mi lista</button></div>` : ''}
-    <a class="btn btn-big" href="#/nevera/nueva" style="width:100%;margin-top:14px">📷 Otra foto</a>`;
+    <a class="btn secondary" href="#/inventario" style="width:100%;margin-top:14px">Ir al inventario</a>`;
   const saveIdea = async (n) => { const r = normalizeRecipe(ideas[n].receta || {}); r.id = uid(); r.probada = false; r.notaCambio = 'Idea de la foto de la nevera'; return Store.save(r); };
   $$('[data-save]', v).forEach((b) => b.onclick = async () => { await saveIdea(+b.dataset.save); b.textContent = '✓ Guardada'; b.disabled = true; });
   $$('[data-cook]', v).forEach((b) => b.onclick = async () => { const r = await saveIdea(+b.dataset.cook); Cook.start(r.id, 1); });
@@ -698,8 +672,3 @@ const Pdf = {
   },
 };
 
-/* ---------------- Arranque ---------------- */
-(async () => {
-  await App.start();
-  Jobs.init();
-})();

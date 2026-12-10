@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '2.0.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -981,7 +981,16 @@ const App = {
     $('#btn-timer').onclick = () => (location.hash = '#/temporizador');
     $('#btn-back').onclick = () => (history.length > 1 ? history.back() : (location.hash = '#/'));
     $('#alarm-stop').onclick = () => Alarm.stop();
-    window.addEventListener('hashchange', () => this.render());
+    // Recordar dónde estabas: al volver atrás, la pantalla queda en el mismo sitio
+    this.curHash = location.hash || '#/'; this.hist = [this.curHash]; this.scroll = {};
+    window.addEventListener('hashchange', () => {
+      this.scroll[this.curHash] = window.scrollY;
+      const h = location.hash || '#/';
+      const back = this.hist.length > 1 && this.hist[this.hist.length - 2] === h;
+      if (back) this.hist.pop(); else { this.hist.push(h); if (this.hist.length > 60) this.hist.shift(); }
+      this.curHash = h;
+      this.render(false, back ? this.scroll[h] || 0 : 0);
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') { Timers.tick(); WakeLock.update(); Sync.soon(); swCheck(); }
     });
@@ -1007,30 +1016,34 @@ const App = {
   setTitle(t, back) { $('#title').textContent = t; $('#btn-back').hidden = !back; document.title = t === 'Recetario' ? t : t + ' · Recetario'; },
   refresh(soft) {
     // repinta la vista actual salvo si se está editando
-    if (['editar', 'nueva', 'valorar', 'nevera'].includes(this.route)) return;
+    if (['editar', 'nueva', 'valorar', 'nevera'].includes(this.route) || (this.route === 'inventario' && this.params[0])) return;
+    if (document.querySelector('.sheet')) return; // hay una ventana abierta
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && $('#view').contains(ae)) return; // no interrumpir mientras se escribe
     if (soft && this.route !== 'cocina' && this.route !== 'temporizador') return;
     this.render(true);
   },
-  render(keepScroll) {
+  render(keepScroll, restoreY = 0) {
     const y = window.scrollY;
     const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
     this.route = parts[0] || 'lista';
     this.params = parts.slice(1);
     const v = $('#view');
-    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'compra' }[this.route] || this.route)));
+    $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', nueva: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'inventario', imprimir: 'lista' }[this.route] || this.route)));
     const fn = {
       lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
       temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint,
       historial: viewHistory, valorar: viewRate,
-      planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, categorias: viewCategories, tareas: viewJobs,
+      planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, inventario: viewInventory, categorias: viewCategories, tareas: viewJobs,
     }[this.route] || viewList;
     v.innerHTML = '';
     fn(v, this.params);
     Fotos.hydrate(v);
     WakeLock.update();
-    if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
+    const target = keepScroll ? y : restoreY;
+    window.scrollTo(0, target);
+    if (target) requestAnimationFrame(() => setTimeout(() => window.scrollTo(0, target), 60)); // tras cargar fotos
+    if (typeof Avisos !== 'undefined') Avisos.badge();
   },
 };
 
@@ -1041,6 +1054,11 @@ function viewList(v) {
   const cats = Shared.cats().filter((c) => all.some((r) => r.categoria === c));
   if (all.some((r) => !r.categoria)) cats.push('Sin categoría');
   v.innerHTML = `
+    ${typeof avisosHTML === 'function' ? avisosHTML() : ''}
+    <div class="row home-actions">
+      <a class="btn mic-btn grow" href="#/inventario/voz">🎤 ¿Qué ha cambiado en casa?</a>
+      <a class="btn secondary" href="#/nueva">+ Añadir receta</a>
+    </div>
     <div class="search">${ICON.search}<input id="q" type="search" placeholder="Buscar receta o ingrediente" value="${esc(App.query)}"></div>
     <div class="chips" id="chips">
       ${[['todas', 'Todas'], ['probadas', '✓ Probadas'], ['pendientes', 'Por probar']].map(([k, l]) => `<button class="chip ${App.filter === k ? 'on' : ''}" data-f="${k}">${l}</button>`).join('')}
@@ -1095,7 +1113,8 @@ function viewRecipe(v, [id]) {
   const r = Store.get(id);
   if (!r) { v.innerHTML = '<div class="empty">Receta no encontrada.</div>'; App.setTitle('Receta', true); return; }
   App.setTitle(r.titulo, true);
-  let factor = App.factors[id] || 1;
+  const rc = typeof racionesCasa === 'function' ? racionesCasa() : null;
+  let factor = App.factors[id] || (rc ? rc / r.raciones : 1);
 
   const draw = () => {
     const changed = Math.abs(factor - 1) > 0.001;
@@ -1115,10 +1134,11 @@ function viewRecipe(v, [id]) {
         <div><b>${r.probada ? 'Receta probada' : 'Por probar'}</b><div class="muted small">${r.probada ? 'Ya la habéis hecho' : 'Toca para marcarla como hecha'}</div></div>
       </div>
 
+      <div class="detail-cols"><section>
       <div class="section-title">Ingredientes</div>
       <div class="scaler">
         <span>Raciones</span><input id="rac" type="text" inputmode="decimal" value="${fmtNum(r.raciones * factor)}">
-        <span class="grow muted">Cambia cualquier cantidad y se recalcula todo</span>
+        <span class="grow muted">${rc && Math.abs(r.raciones * factor - rc) < 0.01 && !App.factors[id] ? 'Ajustado a lo que coméis en casa. ' : ''}Cambia cualquier cantidad y se recalcula todo</span>
         ${changed ? `<button class="btn small secondary" id="reset">Original</button>` : ''}
       </div>
       <div class="card" style="margin-top:8px">
@@ -1135,7 +1155,7 @@ function viewRecipe(v, [id]) {
           }).join('')}
         </ul>
       </div>
-
+      </section><section>
       <div class="section-title">Paso a paso</div>
       <div class="card"><ol class="steps">
         ${r.pasos.map((p) => `<li>${stepHTML(p.texto, r, factor)}
@@ -1146,6 +1166,7 @@ function viewRecipe(v, [id]) {
             ${p.thermomix?.inverso ? `<span>↺ Giro inverso</span>` : ''}
           </div>` : ''}</li>`).join('')}
       </ol></div>
+      </section></div>
 
       ${r.notas ? `<div class="section-title">Notas</div><div class="card" style="white-space:pre-wrap">${esc(r.notas)}</div>` : ''}
 
@@ -1391,7 +1412,6 @@ function viewAdd(v, [mode]) {
       <a class="add-opt" href="#/nueva/url"><div class="ico">${ICON.link}</div><div><b>Desde una web</b><span>Pega el enlace de la receta que has visto</span></div></a>
       <a class="add-opt" href="#/nueva/voz"><div class="ico">${ICON.mic}</div><div><b>Por voz</b><span>Cuenta cómo la haces y se escribe sola</span></div></a>
       <a class="add-opt" href="#/nueva/texto"><div class="ico">${ICON.text}</div><div><b>Pegar texto</b><span>De un mensaje, una nota o una foto copiada</span></div></a>
-      <a class="add-opt" href="#/nevera"><div class="ico">📷</div><div><b>Foto de la nevera</b><span>Te propone recetas y la lista de la compra</span></div></a>
       <a class="add-opt" href="#/editar/nuevo"><div class="ico">${ICON.pen}</div><div><b>Escribirla a mano</b><span>Ingredientes, pasos, tiempos y fotos</span></div></a>
     </div>
     <p class="muted small center" style="margin-top:16px">Consejo: desde Chrome, pulsa Compartir en cualquier receta y elige "Recetario".</p>`;
@@ -1497,7 +1517,10 @@ function viewCook(v) {
   } else if (s.step >= total) {
     body = `<div class="cook-step done-card"><img class="chef" src="chef.svg" alt="El cocinero"><h2>¡${esc(r.titulo)} terminada!</h2>
       ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}
-      <a class="btn secondary" style="width:100%;margin-top:10px" href="#/valorar/${r.id}">⭐ ¿Qué tal ha salido?</a></div>
+      <a class="btn secondary" style="width:100%;margin-top:10px" href="#/valorar/${r.id}">⭐ ¿Qué tal ha salido?</a>
+      <button class="btn secondary" id="consume" style="width:100%;margin-top:10px">🧺 Descontar ingredientes del inventario</button>
+      <div style="margin-top:14px"><b class="small">¿Cuánta comida hubo?</b>
+        <div class="row" style="justify-content:center;margin-top:6px"><button class="btn small secondary" data-cal="up">Faltó</button><button class="btn small secondary" data-cal="0">Justo</button><button class="btn small secondary" data-cal="down">Sobró</button></div></div></div>
       <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="close">Cerrar receta</button></div>`;
   } else {
     const p = r.pasos[s.step];
@@ -1542,6 +1565,8 @@ function viewCook(v) {
     if (s.step >= 0 && s.step < total && !confirm('¿Cerrar esta receta? Se perderá el punto donde vas.')) return;
     Cook.close(Cook.active); App.render();
   });
+  $('#consume', v) && ($('#consume', v).onclick = () => consumeRecipe(r, s.factor));
+  $$('[data-cal]', v).forEach((b) => b.onclick = () => { calibrate(b.dataset.cal); $$('[data-cal]', v).forEach((x) => (x.disabled = true)); });
   $('#mark', v) && ($('#mark', v).onclick = async () => { r.probada = true; await Store.save(r); toast('Marcada como probada'); Cook.close(Cook.active); App.render(); });
   $$('[data-chk]', v).forEach((li) => li.onclick = () => {
     s.checked = s.checked || [];
@@ -1764,101 +1789,7 @@ function viewTimer(v) {
 }
 
 /* ---------- Ajustes ---------- */
-function viewSettings(v) {
-  App.setTitle('Ajustes', true);
-  const f = Folder.get();
-  const conn = Auth.connected();
-  const last = ls.get('last_sync');
-  v.innerHTML = `<div class="settings">
-    <div class="card stack">
-      <h3>OneDrive</h3>
-      <div class="status-line"><span class="dot ${conn ? 'ok' : ''}"></span>${conn ? 'Conectado' + (ls.get('ms_user') ? ' como ' + esc(ls.get('ms_user')) : '') : 'No conectado'}</div>
-      ${conn ? `<button class="btn secondary" id="logout">Desconectar</button>` : `<button class="btn" id="login">Conectar con Microsoft</button><p class="muted small">Inicias sesión con tu cuenta personal de Microsoft una vez y queda recordada. La app nunca ve tu contraseña.</p>`}
-    </div>
-
-    ${conn ? `<div class="card stack">
-      <h3>Carpeta de recetas</h3>
-      ${f ? `<div class="status-line"><span class="dot ok"></span>Usando la carpeta <b>${esc(f.name)}</b></div>
-        ${last ? `<p class="muted small">Última sincronización: ${new Date(last).toLocaleString('es-ES')}</p>` : ''}
-        <button class="btn secondary" id="sync">Sincronizar ahora</button>` : '<p class="muted small">Elige dónde se guardan las recetas.</p>'}
-      ${!f || f.own ? `
-        ${!f ? `<button class="btn" id="own">Crear carpeta "Documentos IA › Recetario" en mi OneDrive</button>` : ''}
-        ${f?.own ? `<p class="small">Para que tu mujer vea y añada recetas, crea un enlace y ábrelo en su móvil desde esta misma app (Ajustes → Pegar enlace).</p>
-          <button class="btn" id="share">Crear enlace para compartir</button>
-          ${f.link ? `<code class="link" id="linktxt">${esc(f.link)}</code><div class="row"><button class="btn small secondary" id="copy">Copiar</button>${navigator.share ? '<button class="btn small secondary" id="send">Enviar…</button>' : ''}</div>` : ''}` : ''}` : ''}
-      <label class="field"><span>${f ? 'Cambiar a otra carpeta compartida' : 'O pega el enlace de una carpeta compartida'}</span><input id="link" type="url" placeholder="https://1drv.ms/f/…"></label>
-      <button class="btn secondary" id="uselink">Usar este enlace</button>
-    </div>` : ''}
-
-    <div class="card stack">
-      <h3>Inteligencia artificial (Gemini)</h3>
-      <p class="muted small">Sirve para leer recetas de webs, audios y textos. La clave se guarda solo en este móvil.</p>
-      <label class="field"><span>Clave de Google AI Studio</span><input id="gkey" type="password" autocomplete="off" placeholder="AIza…" value="${esc(Gemini.key())}"></label>
-      <label class="field"><span>Modelo</span><input id="gmodel" placeholder="${DEFAULT_MODEL}" value="${esc(ls.get('gemini_model', ''))}"></label>
-      <div class="row"><button class="btn" id="gsave">Guardar</button><button class="btn secondary" id="gtest">Probar</button></div>
-      <a class="small" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Conseguir una clave gratis</a>
-    </div>
-
-    <div class="card stack">
-      <h3>Recetario</h3>
-      <p class="muted small">${Store.list.length} recetas · ${Store.list.filter((r) => r.probada).length} probadas</p>
-      <a class="btn secondary" href="#/categorias">📂 Categorías</a>
-      <button class="btn secondary" id="share-all">📤 Compartir todo el recetario en PDF</button>
-      <a class="btn secondary" href="#/imprimir/todas">${ICON.print} Imprimir todo el recetario</a>
-      <div class="row"><button class="btn secondary grow" id="export">Descargar copia</button><label class="btn secondary grow">Restaurar copia<input type="file" accept=".json,application/json" hidden id="import"></label></div>
-    </div>
-
-    <div class="card stack">
-      <h3>Aplicación</h3>
-      <p class="muted small">Versión ${APP_VERSION}. Se actualiza sola: cuando haya una versión nueva verás un aviso para aplicarla.</p>
-      <button class="btn secondary" id="upd">Buscar actualización</button>
-    </div>
-  </div>`;
-
-  const on = (sel, fn) => { const el = $(sel, v); if (el) el.onclick = fn; };
-  on('#login', () => Auth.login());
-  on('#logout', () => { if (confirm('¿Desconectar OneDrive en este móvil? Las recetas se quedan guardadas.')) { Auth.logout(); App.render(); Sync.setState('off'); } });
-  on('#sync', () => Sync.run({ quiet: false }).then(() => App.render(true)));
-  on('#own', async () => {
-    try { await Folder.createOwn(); ls.set('hide_od_banner', true); toast('Carpeta lista'); await Sync.run({ quiet: false }); App.render(); }
-    catch (e) { e.needLogin ? Auth.login() : toast('Error: ' + e.message, null, 6000); }
-  });
-  on('#share', async () => { try { await Folder.shareLink(); App.render(true); } catch (e) { toast('Error: ' + e.message, null, 6000); } });
-  on('#copy', () => navigator.clipboard.writeText(Folder.get().link).then(() => toast('Enlace copiado')));
-  on('#send', () => navigator.share({ title: 'Recetario', text: 'Abre la app Recetario → Ajustes → pega este enlace:', url: Folder.get().link }).catch(() => {}));
-  on('#uselink', async () => {
-    const link = $('#link', v).value.trim();
-    if (!/^https?:\/\//.test(link)) { toast('Pega el enlace completo de la carpeta'); return; }
-    try { const nf = await Folder.fromLink(link); ls.set('hide_od_banner', true); toast('Usando la carpeta ' + nf.name); await Sync.run({ quiet: false }); App.render(); }
-    catch (e) { e.needLogin ? Auth.login() : toast('No se pudo abrir la carpeta: ' + e.message, null, 7000); }
-  });
-  on('#gsave', () => { ls.set('gemini_key', $('#gkey', v).value.trim()); ls.set('gemini_model', $('#gmodel', v).value.trim()); toast('Guardado'); });
-  on('#gtest', async () => {
-    ls.set('gemini_key', $('#gkey', v).value.trim()); ls.set('gemini_model', $('#gmodel', v).value.trim());
-    const t0 = Date.now();
-    toast('Probando… (puede tardar hasta 30 s)', null, 0);
-    try {
-      const r = await Gemini.call([{ text: 'Responde solo este JSON: {"ok": true, "plato": "tortilla"}' }], { timeout: 30000 });
-      toast(`Funciona ✓ en ${Math.round((Date.now() - t0) / 1000)} s (modelo ${ls.get('gemini_model', '') || ls.get('gemini_ok_model', '')})`, null, 6000);
-    } catch (e) { toast(e.message, null, 9000); }
-  });
-  on('#export', async () => {
-    const data = { app: 'recetario', version: APP_VERSION, fecha: new Date().toISOString(), recetas: Store.list.map(({ _sync, _remoteMod, _deleted, ...r }) => r) };
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
-    a.download = `recetario-${new Date().toISOString().slice(0, 10)}.json`; a.click();
-  });
-  $('#import', v).onchange = async (e) => {
-    try {
-      const j = JSON.parse(await e.target.files[0].text());
-      const list = j.recetas || (Array.isArray(j) ? j : [j]);
-      for (const r of list) await Store.save(r);
-      toast(`${list.length} recetas importadas`); App.render(true);
-    } catch (err) { toast('Archivo no válido'); }
-  };
-  on('#share-all', () => Pdf.shareRecipes(Store.list, 'Recetario'));
-  on('#upd', async () => { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); if (!reg?.waiting) toast('Ya tienes la última versión'); });
-}
+// Los ajustes están en casa.js
 
 /* ---------- Impresión ---------- */
 function viewPrint(v, [id]) {

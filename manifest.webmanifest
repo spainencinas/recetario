@@ -10,17 +10,80 @@
   "background_color": "#f5f3ea",
   "theme_color": "#4d7a34",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ],
   "share_target": {
     "action": "./",
     "method": "GET",
-    "params": { "title": "title", "text": "text", "url": "url" }
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
   },
   "shortcuts": [
-    { "name": "Temporizador", "url": "./#/temporizador" },
-    { "name": "Añadir receta", "url": "./#/nueva" }
+    {
+      "name": "Contar cambios del inventario",
+      "short_name": "🎤 Inventario",
+      "url": "./#/inventario/voz",
+      "icons": [
+        {
+          "src": "sc-mic.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Inventario",
+      "short_name": "Inventario",
+      "url": "./#/inventario",
+      "icons": [
+        {
+          "src": "sc-inv.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Menú de la semana",
+      "short_name": "Menú",
+      "url": "./#/planes/menu",
+      "icons": [
+        {
+          "src": "sc-menu.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Lista de la compra",
+      "short_name": "Compra",
+      "url": "./#/compra",
+      "icons": [
+        {
+          "src": "sc-cart.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }
