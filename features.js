@@ -128,6 +128,7 @@ const RUNNERS = {
   idea: (i) => Gemini.recipeFromIdea(i.titulo, i.raciones, i.truco),
   nevera: (i) => Gemini.fridge(i.imgs, i.prefs),
   menu: (i) => Gemini.menu(i),
+  menu2: (i) => menuVariasSemanas(i),
 };
 const JOB_OPENERS = {}; // tipos de tarea añadidos por otros módulos
 const Jobs = {
@@ -155,8 +156,8 @@ const Jobs = {
       if (e.cancelled || j.cancelled) { this.remove(j.id); this.waiters.get(j.id)?.(j); return; }
       j.estado = 'error'; j.error = e.message;
     }
-    if (j.tipo === 'menu' && j.estado === 'hecho') {
-      try { saveMenu(j.input, j.result); } catch (e) { j.estado = 'error'; j.error = 'El menú no vino bien: ' + e.message; }
+    if ((j.tipo === 'menu' || j.tipo === 'menu2') && j.estado === 'hecho') {
+      if (j.tipo === 'menu') try { saveMenu(j.input, j.result); } catch (e) { j.estado = 'error'; j.error = 'El menú no vino bien: ' + e.message; }
       if (j.estado === 'hecho') {
         this.remove(j.id);
         toast(`✓ ${j.label} listo`, { label: 'Ver', fn: () => (location.hash = '#/planes/menu') }, 10000);
@@ -192,6 +193,7 @@ const Jobs = {
       location.hash = '#/editar/nuevo';
     } else if (j.tipo === 'nevera') { ls.set('nevera_last', j.result); this.remove(j.id); location.hash = '#/nevera'; if (App.route === 'nevera') App.render(); }
     else if (j.tipo === 'menu') { saveMenu(j.input, j.result); this.remove(j.id); location.hash = '#/planes/menu'; if (App.route === 'planes') App.render(); }
+    else if (j.tipo === 'menu2') { this.remove(j.id); App.menuWeek = j.input.semanas[0]; location.hash = '#/planes/menu'; if (App.route === 'planes') App.render(); }
   },
   badge() {
     const el = document.getElementById('jobs-ind');
@@ -343,34 +345,60 @@ function mondayOf(d) { d = new Date(d); const k = (d.getDay() + 6) % 7; d.setDat
 function addDays(s, n) { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return localISO(d); }
 function stars(n, cls = '') { n = Math.round(n || 0); return `<span class="stars ${cls}">${'★'.repeat(n)}<span class="off">${'★'.repeat(Math.max(0, 5 - n))}</span></span>`; }
 function saveMenu(input, res) {
+  if (!Array.isArray(res?.dias) || !res.dias.length) throw new Error('no ha llegado ningún día');
   const prevM = Shared.get('menus', 'm' + input.semana);
-  const m = { id: 'm' + input.semana, semana: input.semana, nivel: input.nivel, resumen: res.resumen || '', dias: (res.dias || []).slice(0, 7).map((d, i) => ({ fecha: addDays(input.semana, i), dia: d.dia, comida: d.comida || null, cena: d.cena || null })) };
+  const m = { id: 'm' + input.semana, semana: input.semana, nivel: input.nivel, resumen: res.resumen || '', dias: res.dias.slice(0, 7).map((d, i) => ({ fecha: addDays(input.semana, i), dia: d.dia || DIAS_SEMANA[i], comida: d.comida || null, cena: d.cena || null })) };
+  if (input.jobKey) m.job = input.jobKey;
   if (prevM) m.dias.forEach((d, i) => ['comida', 'cena'].forEach((k) => { const o = prevM.dias[i]?.[k]; if (o && d[k] && o.titulo === d[k].titulo && o.voto) d[k].voto = o.voto; }));
+  // lo que ya ha pasado esta semana se queda como estaba (o vacío si no había menú)
+  m.dias.forEach((d, i) => { if (d.fecha < todayStr()) { const o = prevM?.dias?.[i]; d.comida = o?.comida || null; d.cena = o?.cena || null; } });
   Shared.upsert('menus', m);
   const s = Shared.data.salud; s.nivel = input.nivel; Shared.data.saludMod = nowISO(); Shared.touch();
 }
+const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+// Menú de varias semanas seguidas (esta y la siguiente), una detrás de otra para no repetir platos.
+// Si la app se cierra a mitad, al retomarla no se rehacen las semanas que ya hizo esta misma tarea.
+async function menuVariasSemanas(i) {
+  for (const [n, semana] of i.semanas.entries()) {
+    if (Shared.get('menus', 'm' + semana)?.job === i.jobKey) continue;
+    const input = { semana, nivel: i.niveles[n], extra: i.extra, jobKey: i.jobKey };
+    try { saveMenu(input, await Gemini.menu(input)); } catch (e) { if (e.cancelled) throw e; throw new Error(`El menú de la semana del ${semana} no vino bien: ${e.message}`); }
+    if (App.route === 'planes') App.render(true);
+  }
+  return { semanas: i.semanas };
+}
 function viewMenu(v) {
   App.setTitle('Planes', false);
-  let semana = App.menuWeek || mondayOf(new Date());
+  const hoyW = mondayOf(new Date()), sigW = addDays(hoyW, 7);
+  let semana = App.menuWeek || hoyW;
   const m = Shared.get('menus', 'm' + semana);
   const sal = Shared.data.salud;
   const prev = Shared.get('menus', 'm' + addDays(semana, -7));
   const sugerido = Math.min(sal.objetivo || 4.5, Math.round(((prev ? prev.nivel : sal.nivel) + (sal.auto && prev ? 0.5 : 0)) * 2) / 2);
   let nivel = m ? m.nivel : sugerido;
   const fmtW = (s) => new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
-  const running = Jobs.list.find((j) => j.tipo === 'menu' && j.estado === 'trabajando' && j.input.semana === semana);
+  const running = Jobs.list.find((j) => j.estado === 'trabajando' && ((j.tipo === 'menu' && j.input.semana === semana) || (j.tipo === 'menu2' && j.input.semanas.includes(semana))));
+  // esta semana y la siguiente se preparan juntas: el botón hace las que falten
+  const faltan = semana === hoyW || semana === sigW ? [hoyW, sigW].filter((w) => !Shared.get('menus', 'm' + w)) : [];
+  const nombreW = (w) => (w === hoyW ? 'esta semana' : w === sigW ? 'la semana que viene' : 'esta semana');
+  const genTxt = running ? '⏳ Preparando el menú…'
+    : faltan.length === 2 ? '✨ Preparar el menú de esta semana y la siguiente'
+    : faltan.length === 1 ? `✨ Preparar el menú de ${nombreW(faltan[0])}`
+    : m ? `🔄 Rehacer el menú de ${nombreW(semana)}` : '✨ Generar menú de la semana';
   const avg = (k) => { const xs = m ? m.dias.flatMap((d) => [d.comida, d.cena]).filter((c) => c && c[k] != null).map((c) => +c[k] || 0) : []; return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0; };
   v.innerHTML = plansTabs('menu') + `
-    <div class="row" style="margin:6px 0 10px"><button class="btn small secondary" id="pw">‹</button><b class="grow center">Semana del ${fmtW(semana)} al ${fmtW(addDays(semana, 6))}</b><button class="btn small secondary" id="nw">›</button></div>
+    <div class="seg small-seg week-seg">${[[hoyW, 'Esta semana'], [sigW, 'La que viene']].map(([w, l]) => `<a href="javascript:void 0" data-w="${w}" class="${semana === w ? 'on' : ''}">${l}${Shared.get('menus', 'm' + w) ? ' ✓' : ''}</a>`).join('')}</div>
+    <div class="row" style="margin:6px 0 10px"><button class="btn small secondary" id="pw" aria-label="Semana anterior">‹</button><b class="grow center">Semana del ${fmtW(semana)} al ${fmtW(addDays(semana, 6))}</b><button class="btn small secondary" id="nw" aria-label="Semana siguiente">›</button></div>
     ${!Shared.list('familia').length ? `<div class="card small" style="margin-bottom:10px">👨‍👩‍👧 Añade primero a la familia y sus gustos en la pestaña <a href="#/planes/familia">Familia</a> para que el menú se adapte.</div>` : ''}
     <div class="card stack">
       <div><div class="row"><b class="grow">¿Más saludable o más a su gusto?</b><span>${stars(nivel)}</span></div>
         <input type="range" id="lvl" min="1" max="5" step="0.5" value="${nivel}" style="width:100%;margin-top:6px">
         <div class="row small muted"><span class="grow">😋 Lo que más les gusta</span><span>🥦 Muy saludable</span></div></div>
       <label class="row small" style="gap:8px"><input type="checkbox" id="auto" ${sal.auto ? 'checked' : ''}> Subir medio punto de salud cada semana (hasta ${sal.objetivo || 4.5} ★) para cambiar el hábito poco a poco</label>
-      <input id="extra" placeholder="Peticiones para esta semana (opcional): poco tiempo el martes, cena ligera…">
+      <input id="extra" placeholder="Peticiones (opcional): poco tiempo el martes, cena ligera…">
       <a class="small" href="#/ajustes" style="color:var(--muted)">🍲 Costumbres: ${esc((Shared.cfg ? Shared.cfg().patrones : []).join(' · ') || 'ninguna')} <u>editar</u></a>
-      <button class="btn btn-big" id="gen" ${running ? 'disabled' : ''}>${running ? '⏳ Preparando el menú…' : m ? '✨ Rehacer el menú de esta semana' : '✨ Generar menú de la semana'}</button>
+      <button class="btn btn-big" id="gen" ${running ? 'disabled' : ''}>${genTxt}</button>
+      ${!running && m && faltan.length && !faltan.includes(semana) ? `<button class="btn secondary small" id="regen">🔄 Rehacer el menú de ${nombreW(semana)}</button>` : ''}
       ${!Gemini.key() ? '<p class="muted small">Necesita la clave de Gemini (Ajustes).</p>' : ''}
     </div>
     ${m ? `<div class="card" style="margin-top:12px"><div class="row"><span class="grow small">Salud media ${stars(avg('salud'))}</span><span class="small">Gusto niños ${stars(avg('gusto'), 'kid')}</span></div>${m.resumen ? `<p class="small" style="margin:8px 0 0">💡 ${esc(m.resumen)}</p>` : ''}</div>
@@ -388,16 +416,32 @@ function viewMenu(v) {
           </div></div>` : '').join('')}</div>`).join('')}</div>
       <div class="row" style="margin-top:12px"><button class="btn secondary grow" id="shop">🛒 Ingredientes a la compra</button><button class="btn secondary grow" id="pdf">📤 Compartir PDF</button></div>
       ${Gemini.key() ? '<button class="btn secondary" id="rework" style="width:100%;margin-top:8px">🔄 Reajustar con lo que hay en el inventario</button>' : ''}` : ''}`;
+  $$('[data-w]', v).forEach((a) => a.onclick = () => { App.menuWeek = a.dataset.w; App.render(true); });
   $('#pw', v).onclick = () => { App.menuWeek = addDays(semana, -7); App.render(true); };
   $('#nw', v).onclick = () => { App.menuWeek = addDays(semana, 7); App.render(true); };
   $('#lvl', v).oninput = (e) => { nivel = +e.target.value; e.target.previousElementSibling.querySelector('span:last-child').innerHTML = stars(nivel); };
   $('#auto', v).onchange = (e) => { sal.auto = e.target.checked; Shared.data.saludMod = nowISO(); Shared.touch(); };
-  $('#gen', v).onclick = () => {
+  const genW = (w) => {
     if (!Gemini.key()) return (location.hash = '#/ajustes');
-    Jobs.start('menu', 'Menú semana del ' + fmtW(semana), { semana, nivel, extra: $('#extra', v).value.trim() });
+    Jobs.start('menu', 'Menú semana del ' + fmtW(w), { semana: w, nivel, extra: $('#extra', v).value.trim() });
     toast('Preparando el menú… puedes seguir usando la app');
     App.render(true);
   };
+  $('#gen', v).onclick = () => {
+    if (!faltan.length) return genW(semana);
+    if (!Gemini.key()) return (location.hash = '#/ajustes');
+    // la semana que se ve usa el nivel elegido; la otra sube medio punto si está activado
+    const nivelDe = (w) => {
+      if (w === semana) return nivel;
+      const base = Shared.get('menus', 'm' + addDays(w, -7))?.nivel ?? (w > semana ? nivel : sal.nivel);
+      return sal.auto && w > semana ? Math.min(sal.objetivo || 4.5, base + 0.5) : base;
+    };
+    const label = faltan.length === 2 ? 'Menú de esta semana y la siguiente' : 'Menú de ' + nombreW(faltan[0]);
+    Jobs.start('menu2', label, { jobKey: uid(), semanas: faltan, niveles: faltan.map(nivelDe), extra: $('#extra', v).value.trim() });
+    toast(faltan.length === 2 ? 'Preparando el menú de las dos semanas… te aviso al terminar' : 'Preparando el menú… te aviso al terminar');
+    App.render(true);
+  };
+  $('#regen', v) && ($('#regen', v).onclick = () => genW(semana));
   if (!m) return;
   $$('[data-vote]', v).forEach((b) => b.onclick = () => {
     const [i, k, val] = b.dataset.vote.split(':'); const c = m.dias[+i][k];
@@ -676,8 +720,9 @@ const Pdf = {
         if (m.resumen) c.text(m.resumen, 10.5, 'italic');
         c.y += 3;
         for (const d of m.dias) {
+          if (!d.comida && !d.cena) continue;
           c.ensure(22); c.text(`${d.dia || ''} ${fmt(d.fecha)}`, 13, 'bold', c.green);
-          for (const k of ['comida', 'cena']) { const x = d[k]; if (!x) continue; c.text(`${k === 'comida' ? 'Comida' : 'Cena'}: ${x.titulo}   (salud ${x.salud}/5 · gusto ${x.gusto}/5)`, 11, 'normal', undefined, 2); if (x.truco) c.text('Truco: ' + x.truco, 9.5, 'italic', [110, 116, 100], 6); }
+          for (const k of ['comida', 'cena']) { const x = d[k]; if (!x) continue; c.text(`${k === 'comida' ? 'Comida' : 'Cena'}: ${x.titulo}${x.salud != null ? `   (salud ${x.salud}/5 · gusto ${x.gusto ?? '-'}/5)` : ''}`, 11, 'normal', undefined, 2); if (x.truco) c.text('Truco: ' + x.truco, 9.5, 'italic', [110, 116, 100], 6); }
           c.y += 2;
         }
       }]);

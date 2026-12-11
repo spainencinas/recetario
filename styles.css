@@ -490,3 +490,4 @@ details.adv h3 { margin-top: 8px; font-size: 16px; }
 .shop.selecting li.sel .box { background: var(--accent); border-color: var(--accent); }
 .sel-actions { z-index: 5; }
 .sel-actions .btn { box-shadow: var(--shadow); }
+.week-seg { background: var(--accent-soft); margin-bottom: 4px; }

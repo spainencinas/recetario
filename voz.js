@@ -88,7 +88,7 @@ Cada ACCION es uno de estos objetos. Pon una acción por cada cosa que pida, en 
 - {"tipo": "receta_cambiar", "id": "id del recetario", "cambio": "qué hay que cambiar, concreto (cantidades, tiempos, ingredientes, pasos…)"}
 - {"tipo": "receta_abrir", "id": "id del recetario", "raciones": número o null, "cocinar": true o false}: ver una receta o ponerse a cocinarla (cocinar = true si quiere empezar ya), por ejemplo para más personas.
 - {"tipo": "menu_plato", "fecha": "AAAA-MM-DD", "comida": "comida" o "cena", "titulo": "nombre del plato", "id": "id del recetario o null"}: poner o cambiar un plato concreto del menú.
-- {"tipo": "menu_generar", "semana": "AAAA-MM-DD del lunes de esa semana", "peticiones": "lo que pida para esa semana o vacío"}: hacer o rehacer el menú de una semana entera.
+- {"tipo": "menu_generar", "semana": "AAAA-MM-DD del lunes de esa semana", "dos_semanas": true o false, "peticiones": "lo que pida o vacío"}: hacer o rehacer el menú. Si no dice de qué semana, o pide esta y la siguiente, pon el lunes de esta semana y "dos_semanas": true; si pide una semana concreta, "dos_semanas": false.
 - {"tipo": "compra", "productos": ["leche", "2 kg de naranjas"]}: añadir cosas a la lista de la compra.
 - {"tipo": "temporizador", "segundos": número, "etiqueta": "para qué es"}
 - {"tipo": "evento", "id": "id si es un evento de la lista o null", "nombre": "...", "fecha": "AAAA-MM-DD o null", "personas": número o null, "recetas": [{"id": "id del recetario", "raciones": número o null}]}: preparar una comida especial (cumpleaños, Navidad, amigos…).
@@ -181,6 +181,7 @@ function vozNorm(a) {
       return o;
     case 'menu_generar':
       o.semana = mondayOf(fechaOk(a.semana) ? new Date(a.semana + 'T12:00:00') : new Date()); o.peticiones = String(a.peticiones || '').trim();
+      o.dos = a.dos_semanas === true || a.dos_semanas === 'true';
       return o;
     case 'compra':
       o.productos = (Array.isArray(a.productos) ? a.productos : []).map((x) => String(x || '').trim()).filter(Boolean);
@@ -230,9 +231,10 @@ function vozCard(a, n) {
       break;
     }
     case 'menu_generar': {
-      h = head('📅', `Menú de la semana del ${esc(new Date(a.semana + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'long' }))}`);
-      const ya = Shared.get('menus', 'm' + a.semana);
-      body = `<p class="small" style="margin:0">${ya ? 'Rehacer el menú de esa semana' : 'Preparar el menú de esa semana'}${a.peticiones ? `: ${esc(a.peticiones)}` : ''}.</p><p class="muted small" style="margin:6px 0 0">Tarda un poco; te aviso al terminar.</p>`;
+      const dia = (w) => new Date(w + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'long' });
+      h = head('📅', a.dos ? `Menú de dos semanas (desde el ${esc(dia(a.semana))})` : `Menú de la semana del ${esc(dia(a.semana))}`);
+      const ya = [a.semana, ...(a.dos ? [addDays(a.semana, 7)] : [])].some((w) => Shared.get('menus', 'm' + w));
+      body = `<p class="small" style="margin:0">${ya ? 'Rehacer' : 'Preparar'} el menú de ${a.dos ? 'esa semana y la siguiente' : 'esa semana'}${a.peticiones ? `: ${esc(a.peticiones)}` : ''}.</p><p class="muted small" style="margin:6px 0 0">Tarda un poco; te aviso al terminar.</p>`;
       break;
     }
     case 'compra':
@@ -337,8 +339,10 @@ function viewVoiceResult(v) {
             break;
           case 'menu_generar': {
             const ya = Shared.get('menus', 'm' + a.semana);
-            const lbl = 'Menú semana del ' + new Date(a.semana + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
-            Jobs.start('menu', lbl, { semana: a.semana, nivel: ya ? ya.nivel : Shared.data.salud.nivel, extra: a.peticiones });
+            const lbl = (a.dos ? 'Menú de dos semanas desde el ' : 'Menú semana del ') + new Date(a.semana + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+            const niv = ya ? ya.nivel : Shared.data.salud.nivel, sal = Shared.data.salud;
+            if (a.dos) Jobs.start('menu2', lbl, { jobKey: uid(), semanas: [a.semana, addDays(a.semana, 7)], niveles: [niv, sal.auto ? Math.min(sal.objetivo || 4.5, niv + 0.5) : niv], extra: a.peticiones });
+            else Jobs.start('menu', lbl, { semana: a.semana, nivel: niv, extra: a.peticiones });
             hechos.push(`📅 Preparando el ${lbl.toLowerCase()}: te aviso al terminar`); App.menuWeek = a.semana; links.set('#/planes/menu', 'Ver el menú');
             break;
           }

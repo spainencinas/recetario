@@ -284,6 +284,9 @@ Devuelve SOLO JSON: {"lista": [{"texto": "Leche entera · 1 brik de 1 L", "secci
   Gemini.menu = function (input) {
     const r = racionesCasa();
     const actual = input.ajustar ? Shared.get('menus', 'm' + input.semana) : null;
+    const anterior = Shared.get('menus', 'm' + addDays(input.semana, -7));
+    const platosAnt = anterior ? anterior.dias.flatMap((d) => [d.comida?.titulo, d.cena?.titulo]).filter(Boolean) : [];
+    const enCurso = input.semana === mondayOf(new Date());
     const extra = [
       input.extra,
       temporadaTexto(),
@@ -292,6 +295,8 @@ Devuelve SOLO JSON: {"lista": [{"texto": "Leche entera · 1 brik de 1 L", "secci
       r ? `En casa se comen unas ${fmtNum(r)} raciones por comida.` : '',
       `Compran sobre todo en ${Shared.cfg().principal}.`,
       'Para cada plato añade "descongelar": lo que haya que sacar del congelador la noche anterior (o vacío).',
+      platosAnt.length ? `Platos de la semana anterior (no los repitas): ${platosAnt.join(', ')}.` : '',
+      enCurso && !actual ? `Hoy es ${todayStr()}: los días de esta semana anteriores a hoy ya han pasado; lo que importa es de hoy en adelante (devuelve igualmente los 7 días).` : '',
       actual ? `Menú actual: ${JSON.stringify(actual.dias.map((x) => ({ fecha: x.fecha, comida: x.comida?.titulo, cena: x.cena?.titulo })))}. Hoy es ${todayStr()}: deja igual los días anteriores a hoy y cambia de hoy en adelante solo lo necesario para aprovechar el inventario actual.` : '',
     ].filter(Boolean).join('\n');
     return menuOrig({ ...input, extra });

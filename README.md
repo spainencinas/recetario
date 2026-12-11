@@ -8,7 +8,7 @@ App para el móvil y la tableta (Android) con las recetas de casa.
 ## Qué hace
 - **Asistente por voz** (pantalla principal): dices lo que quieres —«he comprado leche», «el jueves cenamos pizza», «a las lentejas ponles menos sal», «añade pan a la compra», «temporizador de 10 minutos», «para Nochebuena somos 20»— y la app lo convierte en acciones (inventario, recetas nuevas o cambiadas, menú, compra, temporizadores, eventos, abrir una receta para cocinar) que revisas antes de hacerlas.
 - **Recetas** con paso a paso tipo Thermomix, calculadora de raciones, fotos, categorías, historial de versiones y valoraciones con consejos.
-- **Planes:** menú semanal saludable adaptado a la familia (gustos, alergias, lo que come cada uno, costumbres de la casa, temporada), eventos y familia.
+- **Planes:** menú saludable adaptado a la familia (gustos, alergias, lo que come cada uno, costumbres de la casa, temporada) para **esta semana y la siguiente**, preparadas juntas para no repetir platos y respetando los días que ya han pasado; eventos y familia.
 - **Inventario:** nevera, congelador y despensa con caducidades; se actualiza por voz, por fotos o a mano; avisa de lo que hay que gastar, congelar o descongelar.
 - **Compra:** cantidades reales para lo que coméis, en formatos del súper (Mercadona…), restando lo que ya hay; se pasa a la nota «compra casa» de Google Keep.
 - **Cocinar:** varias recetas a la vez, temporizadores con alarma, descontar del inventario al terminar.
