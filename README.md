@@ -12,6 +12,8 @@ App para el móvil y la tableta (Android) con las recetas de casa.
 - **Inventario:** nevera, congelador y despensa con caducidades; se actualiza por voz, por fotos o a mano; avisa de lo que hay que gastar, congelar o descongelar.
 - **Compra:** cantidades reales para lo que coméis, en formatos del súper (Mercadona…), restando lo que ya hay; se pasa a la nota «compra casa» de Google Keep.
 - **Cocinar:** varias recetas a la vez, temporizadores con alarma, descontar del inventario al terminar.
+- **Ticket de la compra:** foto del ticket (cámara o galería, varias fotos si es largo) y se añade solo al inventario: lo fresco a la nevera, lo congelado al congelador y el resto a la despensa, con caducidad estimada. Se puede cambiar de sitio, quitar o deshacer; un ticket repetido no se suma dos veces y se puede tachar lo comprado de la lista de la compra.
+- **Lista de la compra → inventario:** «Seleccionar varios» para eliminar o añadir al inventario varios artículos a la vez, y «Añadir lo comprado al inventario». Se colocan solos en nevera, congelador o despensa (con la IA, o con un cálculo propio si no hay clave) y salen de la lista; «Deshacer todo» los devuelve.
 - **Tandas:** si se piden muchas raciones y no caben de una vez, la receta se reparte en tandas de Thermomix (una detrás de otra) o en varias ollas de tamaño normal de casa. La capacidad se calcula con los ingredientes y se puede corregir en cada receta. El modelo de Thermomix y las ollas de casa se configuran en Ajustes.
 - Todo se guarda en OneDrive (Documentos IA › Recetario) y se comparte con la familia.
 
@@ -21,6 +23,7 @@ Subir los archivos a este repositorio. La app avisa sola con «Hay una versión 
 ## Datos técnicos
 - Registro de Microsoft Entra: `365d3c3b-c1a4-4926-888e-d4236584ea81` (cuentas personales, SPA con URI `https://spainencinas.github.io/recetario/`, permiso `Files.ReadWrite.All`).
 - Recetas: `receta-<id>.json`; resto de datos (inventario, menús, compra, familia, ajustes): `_datos.json`; fotos en `fotos/`.
+- Ticket (`ticket.js`): Gemini lee las fotos → se añade al inventario en la propia tarea (si la app se cierra a mitad no se duplica) → `tickets` en `_datos.json` guarda tienda, fecha y total para detectar tickets repetidos.
 - Asistente por voz (`voz.js`): dictado del móvil (o audio) → Gemini devuelve una lista de acciones → se revisan y se aplican con las funciones de cada sección.
 - Tandas (`tandas.js`): `porTanda` en la receta = raciones que caben de una vez (vacío = se calcula); en ajustes, `thermomix` (litros del vaso, 0 = no hay) y `ollas` (litros de cada olla).
 - La clave de Gemini y la sesión de Microsoft se guardan solo en cada móvil.

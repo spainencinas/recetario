@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -1019,6 +1019,7 @@ const App = {
     // repinta la vista actual salvo si se está editando
     if (['editar', 'nueva', 'valorar', 'nevera', 'voz'].includes(this.route) || (this.route === 'inventario' && this.params[0])) return;
     if (document.querySelector('.sheet')) return; // hay una ventana abierta
+    if (document.querySelector('#view [id^="wk-"]')) return; // se está esperando a la IA en esta pantalla
     const ae = document.activeElement;
     if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && $('#view').contains(ae)) return; // no interrumpir mientras se escribe
     if (soft && this.route !== 'cocina' && this.route !== 'temporizador') return;
@@ -1062,6 +1063,7 @@ function viewList(v) {
     </a>
     <div class="row home-actions">
       <a class="btn secondary grow" href="#/nueva">+ Añadir receta</a>
+      <a class="btn secondary grow" href="#/inventario/ticket">🧾 Ticket de la compra</a>
     </div>
     <div class="search">${ICON.search}<input id="q" type="search" placeholder="Buscar receta o ingrediente" value="${esc(App.query)}"></div>
     <div class="chips" id="chips">

@@ -324,12 +324,15 @@ function viewInventory(v, [mode]) {
   if (mode === 'fotos') return viewInvPhotos(v);
   if (mode === 'escaneo') return viewInvScan(v);
   if (mode === 'cambios') return viewInvChanges(v);
+  if (mode === 'ticket') return viewTicket(v);
+  if (mode === 'ticketok') return viewTicketResult(v);
   App.setTitle('Inventario', false);
   const L = inv();
   const al = Avisos.list();
   v.innerHTML = `
     <button class="btn btn-big mic-btn" id="voz">🎤 Contar qué ha cambiado</button>
-    <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Hacer fotos</a><button class="btn secondary grow" id="add">+ Añadir</button></div>
+    <a class="btn btn-big ticket-btn" href="#/inventario/ticket" style="margin-top:8px">🧾 Foto del ticket de la compra</a>
+    <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Fotos nevera</a><button class="btn secondary grow" id="add">+ Añadir</button></div>
     ${al.length ? `<div class="card alert-card" style="margin-top:12px"><b>⚠ Avisos</b>${al.map((a) => `<div class="row al-row"><span class="grow small">${esc(a.txt)}</span>
       ${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">✓ Gastado</button>` : ''}</div>`).join('')}
       ${Gemini.key() ? '<button class="btn small" id="gastar" style="margin-top:8px">✨ ¿Qué cocino para gastarlo?</button>' : ''}</div>` : ''}
@@ -446,9 +449,13 @@ function applyChange(c) {
   if (acc === 'anadir') {
     const same = it && (!lugar || it.lugar === lugar) ? it : null;
     const b1 = same && toBase(same.cantidad, same.unidad, same.nombre), b2 = toBase(c.cantidad, c.unidad, c.nombre);
-    if (same && b1 && b2 && b1.base === b2.base) { const r = fromBase(b1.q + b2.q, b1.base); Object.assign(same, r); if (c.caduca && (!same.caduca || c.caduca < same.caduca)) same.caduca = c.caduca; Shared.upsert('inventario', same); }
-    else Shared.upsert('inventario', { id: uid(), nombre: cap(c.nombre), cantidad: c.cantidad ?? null, unidad: c.unidad || '', lugar: lugar || 'nevera', caduca: c.caduca || '' });
-    return;
+    if (same && b1 && b2 && b1.base === b2.base) {
+      const antes = { ...same };
+      const r = fromBase(b1.q + b2.q, b1.base); Object.assign(same, r); if (c.caduca && (!same.caduca || c.caduca < same.caduca)) same.caduca = c.caduca; Shared.upsert('inventario', same);
+      return { id: same.id, antes };
+    }
+    const nuevo = Shared.upsert('inventario', { id: uid(), nombre: cap(c.nombre), cantidad: c.cantidad ?? null, unidad: c.unidad || '', lugar: lugar || 'nevera', caduca: c.caduca || '' });
+    return { id: nuevo.id, antes: null };
   }
   if (!it) return;
   if (acc === 'quitar' || (acc === 'gastar' && c.cantidad == null)) { Shared.remove('inventario', it.id); return; }
@@ -679,6 +686,8 @@ const Keep = {
     } catch (e) { if (e.name !== 'AbortError') toast('Este móvil no deja compartir desde aquí'); }
   },
 };
+// Selección de varios artículos de la lista (solo en este móvil; se apaga al salir de la pantalla)
+const ShopSel = { on: false, ids: new Set() };
 function viewShopping(v) {
   App.setTitle('Lista de la compra', false);
   const c = Shared.cfg();
@@ -687,18 +696,46 @@ function viewShopping(v) {
   const order = [...SECCIONES.map((s) => s[0]), 'Otros'];
   const groups = {};
   pend.forEach((x) => { const s = x.seccion || seccionDe(x.texto); (groups[s] = groups[s] || []).push(x); });
-  const row = (x) => `<li class="${x.hecho ? 'done' : ''}" data-tg="${x.id}"><span class="box">${x.hecho ? '✓' : ''}</span><span class="grow">${esc(x.texto)}${x.origen ? `<span class="note">${esc(x.origen)}</span>` : ''}</span><button class="icon-btn" data-rm="${x.id}" aria-label="Quitar">${ICON.x}</button></li>`;
+  const all = [...pend, ...env, ...done];
+  const S = ShopSel;
+  if (S.on) S.ids = new Set([...S.ids].filter((id) => all.some((x) => x.id === id)));
+  const nSel = S.ids.size, todos = all.length && nSel === all.length;
+  const ul = `shop${S.on ? ' selecting' : ''}`;
+  const row = (x) => S.on
+    ? `<li class="${S.ids.has(x.id) ? 'sel' : ''} ${x.hecho ? 'done' : ''}" data-sel="${x.id}"><span class="box">${S.ids.has(x.id) ? '✓' : ''}</span><span class="grow">${esc(x.texto)}${x.origen ? `<span class="note">${esc(x.origen)}</span>` : ''}</span></li>`
+    : `<li class="${x.hecho ? 'done' : ''}" data-tg="${x.id}"><span class="box">${x.hecho ? '✓' : ''}</span><span class="grow">${esc(x.texto)}${x.origen ? `<span class="note">${esc(x.origen)}</span>` : ''}</span><button class="icon-btn" data-rm="${x.id}" aria-label="Quitar">${ICON.x}</button></li>`;
   v.innerHTML = `
-    <div class="row"><input id="ni" class="grow" placeholder="Añadir: tomates, 1 kg de naranjas…"><button class="btn" id="na">Añadir</button></div>
-    ${pend.length ? order.filter((s) => groups[s]).map((s) => `<div class="section-title">${esc(s)}</div><ul class="shop">${groups[s].map(row).join('')}</ul>`).join('') : '<p class="muted small" style="padding:14px 2px">No hay nada pendiente. Genera la lista desde el menú semanal o un evento, o añade cosas a mano.</p>'}
-    ${pend.length ? `<div class="stack" style="margin-top:14px">
+    ${S.on ? `<div class="sel-bar"><span class="grow small">Toca los artículos para marcarlos</span><button class="btn small secondary" id="selall">${todos ? 'Ninguno' : 'Todos'}</button><button class="btn small secondary" id="selx">Listo</button></div>`
+      : `<div class="row"><input id="ni" class="grow" placeholder="Añadir: tomates, 1 kg de naranjas…"><button class="btn" id="na">Añadir</button></div>
+    ${all.length ? '<div class="row shop-tools"><button class="btn small secondary" id="selmode">☑ Seleccionar varios</button></div>' : ''}`}
+    ${pend.length ? order.filter((s) => groups[s]).map((s) => `<div class="section-title">${esc(s)}</div><ul class="${ul}">${groups[s].map(row).join('')}</ul>`).join('') : '<p class="muted small" style="padding:14px 2px">No hay nada pendiente. Genera la lista desde el menú semanal o un evento, o añade cosas a mano.</p>'}
+    ${pend.length && !S.on ? `<div class="stack" style="margin-top:14px">
       <button class="btn btn-big" id="keep">📝 Pasar a Google Keep («${esc(c.keepNota)}»)</button>
       <div class="row"><button class="btn secondary grow" id="keepnew">Compartir como nota nueva</button>${Gemini.key() ? `<button class="btn secondary grow" id="fmt">✨ Ajustar a ${esc(c.principal)}</button>` : ''}</div>
     </div>` : ''}
-    ${env.length ? `<details class="card" style="margin-top:14px"><summary><b>Enviado a Keep (${env.length})</b></summary><ul class="shop" style="box-shadow:none">${env.map(row).join('')}</ul>
-      <div class="row" style="margin-top:8px"><button class="btn small secondary" id="bought">🧺 Ya lo he comprado: al inventario</button><button class="btn small secondary" id="clearenv">Vaciar</button></div></details>` : ''}
-    ${done.length ? `<div class="section-title">Comprado (${done.length})</div><ul class="shop">${done.map(row).join('')}</ul><button class="btn small secondary" id="clear" style="margin-top:8px">Quitar lo comprado</button>` : ''}
-    <p class="muted small" style="margin-top:14px">Las cantidades se calculan para lo que coméis en casa, se adaptan a los formatos del súper y se resta lo que ya tenéis en el inventario.</p>`;
+    ${env.length ? `<details class="card" style="margin-top:14px" ${S.on ? 'open' : ''}><summary><b>Enviado a Keep (${env.length})</b></summary><ul class="${ul}" style="box-shadow:none">${env.map(row).join('')}</ul>
+      ${S.on ? '' : '<div class="row" style="margin-top:8px"><button class="btn small secondary" id="bought">🧺 Ya lo he comprado: al inventario</button><button class="btn small secondary" id="clearenv">Vaciar</button></div>'}</details>` : ''}
+    ${done.length ? `<div class="section-title">Comprado (${done.length})</div><ul class="${ul}">${done.map(row).join('')}</ul>
+      ${S.on ? '' : '<div class="row" style="margin-top:8px"><button class="btn small" id="done-inv">🧺 Añadir lo comprado al inventario</button><button class="btn small secondary" id="clear">Quitar de la lista</button></div>'}` : ''}
+    ${S.on ? `<div class="actions-sticky sel-actions"><button class="btn grow" id="sel-inv" ${nSel ? '' : 'disabled'}>🧺 Al inventario${nSel ? ` (${nSel})` : ''}</button><button class="btn danger" id="sel-del" ${nSel ? '' : 'disabled'}>🗑 Eliminar${nSel ? ` (${nSel})` : ''}</button></div>` : ''}
+    ${S.on ? '' : `<a class="btn secondary" href="#/inventario/ticket" style="width:100%;margin-top:14px">🧾 ¿Ya habéis comprado? Foto del ticket al inventario</a>
+    <p class="muted small" style="margin-top:14px">Las cantidades se calculan para lo que coméis en casa, se adaptan a los formatos del súper y se resta lo que ya tenéis en el inventario.</p>`}`;
+  // selección de varios artículos
+  const elegidos = () => all.filter((x) => S.ids.has(x.id));
+  const salirSel = () => { S.on = false; S.ids.clear(); };
+  $('#selmode', v) && ($('#selmode', v).onclick = () => { S.on = true; S.ids.clear(); window.addEventListener('hashchange', salirSel, { once: true }); App.render(true); });
+  $$('[data-sel]', v).forEach((li) => li.onclick = () => { const id = li.dataset.sel; S.ids.has(id) ? S.ids.delete(id) : S.ids.add(id); App.render(true); });
+  $('#selall', v) && ($('#selall', v).onclick = () => { S.ids = todos ? new Set() : new Set(all.map((x) => x.id)); App.render(true); });
+  $('#selx', v) && ($('#selx', v).onclick = () => { salirSel(); App.render(true); });
+  $('#sel-del', v) && ($('#sel-del', v).onclick = () => {
+    const xs = elegidos(); if (!xs.length) return;
+    xs.forEach((x) => { x._del = true; x.mod = nowISO(); }); Shared.touch();
+    salirSel(); App.render(true);
+    toast(xs.length === 1 ? 'Eliminado de la lista' : `${xs.length} artículos eliminados de la lista`, { label: 'Deshacer', fn: () => { xs.forEach((x) => { x._del = false; x.mod = nowISO(); }); Shared.touch(); App.render(true); } });
+  });
+  $('#sel-inv', v) && ($('#sel-inv', v).onclick = () => { const xs = elegidos(); salirSel(); compraAlInventario(xs, v); });
+  $('#done-inv', v) && ($('#done-inv', v).onclick = () => compraAlInventario(done, v));
+  if (S.on) return;
   const add = () => { const t = $('#ni', v).value.trim(); if (!t) return; addTextsToShopping([t], ''); App.render(true); $('#ni').focus(); };
   $('#na', v).onclick = add; $('#ni', v).onkeydown = (e) => e.key === 'Enter' && add();
   $$('[data-tg]', v).forEach((li) => li.onclick = (e) => { if (e.target.closest('[data-rm]')) return; const x = Shared.get('compra', li.dataset.tg); x.hecho = !x.hecho; Shared.upsert('compra', x); App.render(true); });
@@ -718,7 +755,7 @@ function viewShopping(v) {
   });
   $('#clear', v) && ($('#clear', v).onclick = () => { done.forEach((x) => { x._del = true; x.mod = nowISO(); }); Shared.touch(); App.render(true); });
   $('#clearenv', v) && ($('#clearenv', v).onclick = () => { env.forEach((x) => { x._del = true; x.mod = nowISO(); }); Shared.touch(); App.render(true); });
-  $('#bought', v) && ($('#bought', v).onclick = () => { ls.set('inv_prefill', 'He comprado: ' + env.map((x) => x.texto).join(', ')); env.forEach((x) => { x._del = true; x.mod = nowISO(); }); Shared.touch(); location.hash = '#/inventario/voz'; });
+  $('#bought', v) && ($('#bought', v).onclick = () => compraAlInventario(env, v));
 }
 
 /* ---------------- Ajustes ---------------- */

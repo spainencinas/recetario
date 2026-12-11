@@ -32,7 +32,7 @@ const Shared = {
   remove(k, id) { const it = (this.data[k] || []).find((x) => x.id === id); if (it) { it._del = true; it.mod = nowISO(); this.touch(); } },
   merge(remote) {
     const d = this.data;
-    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario']) {
+    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets']) {
       const map = new Map((d[k] || []).map((x) => [x.id, x]));
       for (const r of remote[k] || []) { const l = map.get(r.id); if (!l || (r.mod || '') > (l.mod || '')) map.set(r.id, r); }
       // limpiar borrados antiguos
@@ -205,7 +205,8 @@ const Jobs = {
 
 // Lanza una tarea y muestra la pantalla de espera; si sales de la pantalla, sigue en segundo plano
 function runJobInView(v, tipo, label, input, msg) {
-  const { job, done } = Jobs.start(tipo, label, input);
+  // la tarea recibe una copia: al terminar borra sus fotos y audios, y aquí se guardan por si hay que reintentar
+  const { job, done } = Jobs.start(tipo, label, { ...input });
   Jobs.watching = job.id;
   const t0 = Date.now();
   v.innerHTML = `<div class="center" id="wk-${job.id}" style="padding:40px 10px"><div class="spinner"></div><p id="wk-msg">${esc(msg)}</p>
@@ -219,7 +220,8 @@ function runJobInView(v, tipo, label, input, msg) {
     if (!document.getElementById('wk-' + j.id)) return; // el usuario se fue: ya se avisó
     if (j.estado === 'hecho') Jobs.open(j);
     else if (j.estado === 'error') {
-      v.innerHTML = `<div class="card stack"><h3>No se ha podido</h3><p class="muted">${esc(j.error)}</p><div class="row"><button class="btn" id="retry">Volver a intentar</button><a class="btn secondary" href="#/nueva/texto">Pegar el texto</a></div></div>`;
+      v.innerHTML = `<div class="card stack"><h3>No se ha podido</h3><p class="muted">${esc(j.error)}</p><div class="row"><button class="btn" id="retry">Volver a intentar</button>${['url', 'voz', 'idea'].includes(tipo) ? '<a class="btn secondary" href="#/nueva/texto">Pegar el texto</a>' : '<button class="btn secondary" id="back">Volver</button>'}</div></div>`;
+      $('#back', v) && ($('#back', v).onclick = () => App.render());
       $('#retry', v).onclick = () => { Jobs.remove(j.id); runJobInView(v, tipo, label, input, msg); };
     }
   });
@@ -232,7 +234,7 @@ function viewJobs(v) {
   ${L.length ? L.map((j) => `<div class="card row" style="margin-bottom:10px">
     <div class="grow"><b>${esc(j.label)}</b><div class="muted small">${j.estado === 'trabajando' ? '⏳ Trabajando…' : j.estado === 'hecho' ? '✓ Terminada' : '⚠ ' + esc(j.error || 'Error')}</div></div>
     ${j.estado === 'hecho' ? `<button class="btn small" data-open="${j.id}">Ver</button>` : ''}
- ${j.estado === 'error' && !['voz', 'nevera', 'inv_voz', 'inv_fotos', 'asistente_voz'].includes(j.tipo) ? `<button class="btn small secondary" data-retry="${j.id}">Reintentar</button>` : ''}
+ ${j.estado === 'error' && !['voz', 'nevera', 'inv_voz', 'inv_fotos', 'asistente_voz', 'inv_ticket'].includes(j.tipo) ? `<button class="btn small secondary" data-retry="${j.id}">Reintentar</button>` : ''}
     <button class="btn small danger" data-del="${j.id}">${ICON.x}</button></div>`).join('') : '<div class="empty"><p>No hay tareas.</p></div>'}`;
   const find = (id) => Jobs.list.find((j) => j.id === id);
   $$('[data-open]', v).forEach((b) => b.onclick = () => Jobs.open(find(b.dataset.open)));
