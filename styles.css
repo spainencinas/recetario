@@ -499,3 +499,39 @@ details.adv h3 { margin-top: 8px; font-size: 16px; }
 .icon-btn.uno { font-weight: 700; font-size: 15px; width: auto; padding: 0 8px; }
 .inv li.casero { align-items: flex-start; }
 .inv li.casero .cas-ctrl { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+
+/* Google Home */
+.gh-ej { display: grid; gap: 6px; }
+.gh-ej span { background: var(--surface-2); border-radius: 10px; padding: 8px 10px; font-size: 14px; }
+.gh-log .gh-item + .gh-item { border-top: 1px solid var(--line); padding-top: 10px; }
+.gh-item { display: grid; gap: 4px; justify-items: start; }
+.gh-item.off { opacity: .6; }
+.gh-item .gh-t { font-weight: 600; }
+.gh-item .gh-t small { font-weight: 400; }
+.gh-l { margin: 0; padding-left: 0; list-style: none; }
+.gh-pasos { padding-left: 20px; display: grid; gap: 10px; margin: 0; }
+.gh-code summary { cursor: pointer; margin-top: 6px; }
+.gh-code textarea { width: 100%; box-sizing: border-box; font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; margin-top: 6px; }
+.gh-conf summary { cursor: pointer; }
+.gh-err { color: var(--danger); }
+.dot-in { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+.dot-in.ok { background: var(--ok); }
+
+/* Avisos con ✓ */
+.home-alert .al-head { margin-bottom: 2px; }
+.home-alert .al-head b { margin: 0; }
+.al-row { align-items: center; gap: 8px; transition: opacity .2s ease; }
+.al-row.hecho { opacity: .25; }
+.tick-btn { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--ok); background: transparent; color: var(--ok); font: 700 17px/1 system-ui, sans-serif; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.tick-btn:active, .al-row.hecho .tick-btn { background: var(--ok); color: #fff; }
+
+/* Creatividad, ausencias y lo que falta comprar */
+.puntos { color: var(--accent); font-size: 15px; letter-spacing: 2px; }
+.puntos .off { color: var(--line); }
+.aus-card { display: grid; gap: 6px; justify-items: start; }
+.aus-card b { display: block; }
+.aus-row { width: 100%; align-items: center; border-top: 1px solid var(--line); padding-top: 6px; }
+.meal.fuera { color: var(--muted); font-style: italic; }
+.meal .quien { color: var(--muted); margin-top: 2px; }
+.meal .falta { color: var(--warn); margin-top: 2px; }
+.compra-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }

@@ -23,6 +23,7 @@ Shared.data.cfg = Object.assign({
   supers: ['Mercadona'], principal: 'Mercadona', keepNota: 'compra casa', zona: 'Córdoba (España)',
   patrones: [PATRONES_SUGERIDOS[0]], ajusteRaciones: 1,
   thermomix: 2.2, ollas: OLLAS_DEF.slice(), // litros: vaso de la Thermomix (0 = no hay) y ollas de casa
+  creatividad: 2, // menú: 1 = solo con lo que hay en casa … 5 = muy creativo (pide comprar)
 }, Shared.data.cfg || {});
 Shared.data.inventario = Shared.data.inventario || [];
 Shared.cfg = function () { return this.data.cfg; };
@@ -65,6 +66,160 @@ function racionesCasa() {
   const s = fam.reduce((a, p) => a + (parseNum(p.come) || comeDefault(p)), 0) * (Shared.cfg().ajusteRaciones || 1);
   return Math.max(1, Math.round(s * 2) / 2);
 }
+/* ---------------- Quién come en casa: ausencias ---------------- */
+// { id, quien: [ids de la familia], todos: true si es toda la familia, desde, hasta, comidas: ['comida', 'cena'], nota }
+const COMIDAS = ['comida', 'cena'];
+function listaNombres(xs) { xs = xs.filter(Boolean); return xs.length <= 1 ? (xs[0] || '') : xs.slice(0, -1).join(', ') + ' y ' + xs[xs.length - 1]; }
+function ausenciasDe(fecha, k) {
+  return Shared.list('ausencias').filter((a) => a.desde <= fecha && fecha <= (a.hasta || a.desde) && (!a.comidas?.length || a.comidas.includes(k)));
+}
+function comensales(fecha, k) {
+  const fam = Shared.list('familia'), aus = ausenciasDe(fecha, k);
+  const nota = [...new Set(aus.map((a) => a.nota).filter(Boolean))].join('; ');
+  if (aus.some((a) => a.todos)) return { todos: true, presentes: [], fuera: fam, aus, nota };
+  const ids = new Set(aus.flatMap((a) => a.quien || []));
+  const fuera = fam.filter((p) => ids.has(p.id));
+  return { todos: fam.length > 0 && fuera.length === fam.length, presentes: fam.filter((p) => !ids.has(p.id)), fuera, aus, nota };
+}
+// Raciones de una comida concreta, sin los que no están (0 = nadie come en casa)
+function racionesDe(fecha, k) {
+  const c = comensales(fecha, k);
+  if (c.todos) return 0;
+  if (!c.fuera.length) return racionesCasa();
+  const s = c.presentes.reduce((a, p) => a + (parseNum(p.come) || comeDefault(p)), 0) * (Shared.cfg().ajusteRaciones || 1);
+  return Math.max(1, Math.round(s * 2) / 2);
+}
+// Raciones para una receta: si está en el menú de hoy, las de esa comida (sin los que no están)
+function racionesPara(rid) {
+  const hoy = todayStr(), m = Shared.get('menus', 'm' + mondayOf(new Date()));
+  const d = m?.dias?.find((x) => x.fecha === hoy);
+  for (const k of COMIDAS) if (d?.[k]?.id === rid) { const r = racionesDe(hoy, k); if (r) return r; }
+  return racionesCasa();
+}
+const diaCorto = (f) => (f === todayStr() ? 'hoy' : f === addDays(todayStr(), 1) ? 'mañana' : new Date(f + 'T12:00:00').toLocaleDateString('es-ES', { weekday: 'short', day: 'numeric', month: 'short' }));
+function quienesTexto(a) {
+  if (a.todos) return 'Toda la familia';
+  return listaNombres((a.quien || []).map((id) => Shared.get('familia', id)?.nombre).filter(Boolean)) || 'Alguien';
+}
+function ausenciaTexto(a) {
+  const rel = (f) => ['hoy', 'mañana'].includes(diaCorto(f));
+  const cuando = a.desde === (a.hasta || a.desde) ? diaCorto(a.desde) : `${rel(a.desde) ? 'de' : 'del'} ${diaCorto(a.desde)} ${rel(a.hasta) ? 'a' : 'al'} ${diaCorto(a.hasta)}`;
+  const que = a.comidas?.length === 1 ? (a.comidas[0] === 'cena' ? 'cena' : 'comida') : 'comida y cena';
+  return `${quienesTexto(a)}: ${cuando} · ${que}${a.nota ? ` · ${a.nota}` : ''}`;
+}
+// Limpia una ausencia que llega de la pantalla, la voz o Google Home
+function normAusencia(a) {
+  const fam = Shared.list('familia');
+  const q = Array.isArray(a.quien) ? a.quien : a.quien ? [a.quien] : [];
+  const todos = a.todos === true || a.todos === 'true' || q.some((x) => /^tod[oa]s/i.test(String(x)));
+  const quien = todos ? [] : [...new Set(q.map((x) => fam.find((p) => p.id === x || norm(p.nombre) === norm(x))?.id).filter(Boolean))];
+  const fOk = (f) => /^\d{4}-\d{2}-\d{2}$/.test(f || '');
+  const desde = fOk(a.desde) ? a.desde : todayStr();
+  const hasta = fOk(a.hasta) && a.hasta >= desde ? a.hasta : desde;
+  let comidas = (Array.isArray(a.comidas) ? a.comidas : [a.comidas]).map((x) => (/cena/i.test(x || '') ? 'cena' : /comida|almuerzo/i.test(x || '') ? 'comida' : null)).filter(Boolean);
+  comidas = comidas.length ? [...new Set(comidas)].sort() : COMIDAS.slice();
+  return { quien, todos, desde, hasta, comidas, nota: String(a.nota || '').trim().slice(0, 80) };
+}
+function guardarAusencia(a) { return Shared.upsert('ausencias', { id: uid(), ...normAusencia(a) }); }
+// «Al final sí come en casa»: se quita solo a esas personas, esos días y esas comidas (lo demás se queda como estaba)
+function quitarAusencia(o) {
+  const fam = Shared.list('familia').map((p) => p.id), tocadas = [];
+  for (const a of ausenciasQueCoinciden(o)) {
+    const A = a.todos ? fam : a.quien || [], hasta = a.hasta || a.desde, coms = a.comidas?.length ? a.comidas : COMIDAS;
+    const R = o.todos ? A : A.filter((id) => o.quien.includes(id)), K = A.filter((id) => !R.includes(id));
+    const ini = a.desde > o.desde ? a.desde : o.desde, fin = hasta < o.hasta ? hasta : o.hasta;
+    const piezas = [];
+    if (a.desde < ini) piezas.push({ quien: A, todos: a.todos, desde: a.desde, hasta: addDays(ini, -1), comidas: coms });
+    if (hasta > fin) piezas.push({ quien: A, todos: a.todos, desde: addDays(fin, 1), hasta, comidas: coms });
+    if (K.length) piezas.push({ quien: K, desde: ini, hasta: fin, comidas: coms });
+    const resto = coms.filter((k) => !o.comidas.includes(k));
+    if (R.length && resto.length) piezas.push({ quien: R, todos: a.todos && !K.length, desde: ini, hasta: fin, comidas: resto });
+    Shared.remove('ausencias', a.id);
+    piezas.filter((x) => x.todos || x.quien.length).forEach((x) => guardarAusencia({ ...x, nota: a.nota }));
+    tocadas.push(a);
+  }
+  return tocadas;
+}
+// Las ausencias de esas personas que se cruzan con esas fechas (para «al final sí come en casa»)
+function ausenciasQueCoinciden(o) {
+  return Shared.list('ausencias').filter((a) => a.desde <= o.hasta && o.desde <= (a.hasta || a.desde) && (o.todos || a.todos || (a.quien || []).some((id) => o.quien.includes(id)))
+    && (!o.comidas?.length || o.comidas.some((k) => (a.comidas || COMIDAS).includes(k))));
+}
+// Para la IA del menú: quién come cada comida de esa semana
+function quienComeTexto(semana) {
+  const out = [];
+  for (let i = 0; i < 7; i++) {
+    const f = addDays(semana, i);
+    for (const k of COMIDAS) {
+      const c = comensales(f, k);
+      if (!c.aus.length) continue;
+      const nota = c.nota ? ` (${c.nota})` : '';
+      if (c.todos) out.push(`${DIAS_SEMANA[i]} ${f}, ${k}: nadie come en casa${nota}; pon null en esa ${k}`);
+      else if (c.fuera.length) out.push(`${DIAS_SEMANA[i]} ${f}, ${k}: no están ${listaNombres(c.fuera.map((p) => p.nombre))}${nota}; comen ${listaNombres(c.presentes.map((p) => p.nombre))} (${fmtNum(racionesDe(f, k))} raciones)`);
+    }
+  }
+  return out.length ? `Quién come en casa esta semana: ${out.join(' | ')}. Cuando faltan los niños, el plato puede ser más de mayores; cuando falta alguien, no pongas ese día sus platos favoritos.` : '';
+}
+function ausenciasSemana(semana) {
+  const fin = addDays(semana, 6);
+  return Shared.list('ausencias').filter((a) => a.desde <= fin && (a.hasta || a.desde) >= semana).sort((a, b) => a.desde.localeCompare(b.desde));
+}
+// Ventana para apuntar que alguien no come en casa
+function ausenciaSheet(onSave) {
+  const fam = Shared.list('familia'), hoy = todayStr(), lunes = mondayOf(new Date());
+  const ninos = fam.filter((p) => parseNum(p.edad) && parseNum(p.edad) < 18);
+  const rangos = [['Hoy', hoy, hoy], ['Mañana', addDays(hoy, 1), addDays(hoy, 1)], ['Esta semana', hoy, addDays(lunes, 6)], ['La semana que viene', addDays(lunes, 7), addDays(lunes, 13)]];
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card stack">
+    <h3>🧳 ¿Quién no come en casa?</h3>
+    ${fam.length ? `<div class="chips wrap" id="aq">${fam.map((p) => `<button class="chip" data-p="${p.id}">${esc(p.nombre)}</button>`).join('')}${ninos.length > 1 ? '<button class="chip" data-p="ninos">Los niños</button>' : ''}<button class="chip" data-p="todos">Toda la familia</button></div>`
+      : '<p class="small muted" style="margin:0">Aún no habéis apuntado a la familia: lo guardo para toda la casa. <a href="#/planes/familia">Añadir a la familia</a></p>'}
+    <div class="chips wrap" id="ar">${rangos.map(([l, d, h], n) => `<button class="chip ${n === 1 ? 'on' : ''}" data-d="${d}" data-h="${h}">${l}</button>`).join('')}</div>
+    <div class="row"><label class="field grow"><span>Desde</span><input type="date" id="ad" value="${addDays(hoy, 1)}"></label><label class="field grow"><span>Hasta</span><input type="date" id="ah" value="${addDays(hoy, 1)}"></label></div>
+    <div class="seg small-seg" id="ac"><a href="javascript:void 0" data-c="comida,cena" class="on">Comida y cena</a><a href="javascript:void 0" data-c="comida">Solo comida</a><a href="javascript:void 0" data-c="cena">Solo cena</a></div>
+    <label class="field"><span>Motivo (opcional)</span><input id="an" placeholder="Con los abuelos, de viaje, campamento…"></label>
+    <div class="row"><button class="btn secondary" id="ax">Cancelar</button><button class="btn grow" id="as">Guardar</button></div></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  box.onclick = (e) => { if (e.target === box) close(); };
+  const sel = new Set();
+  $$('[data-p]', box).forEach((b) => b.onclick = () => {
+    const p = b.dataset.p;
+    if (p === 'todos') { const on = !sel.has('todos'); sel.clear(); if (on) sel.add('todos'); }
+    else if (p === 'ninos') { sel.delete('todos'); const all = ninos.every((x) => sel.has(x.id)); ninos.forEach((x) => (all ? sel.delete(x.id) : sel.add(x.id))); }
+    else { sel.delete('todos'); sel.has(p) ? sel.delete(p) : sel.add(p); }
+    $$('[data-p]', box).forEach((x) => x.classList.toggle('on', x.dataset.p === 'ninos' ? ninos.length > 0 && ninos.every((n) => sel.has(n.id)) : sel.has(x.dataset.p)));
+  });
+  $$('[data-d]', box).forEach((b) => b.onclick = () => { $('#ad', box).value = b.dataset.d; $('#ah', box).value = b.dataset.h; $$('[data-d]', box).forEach((x) => x.classList.toggle('on', x === b)); });
+  ['#ad', '#ah'].forEach((id) => ($(id, box).onchange = () => { $$('[data-d]', box).forEach((x) => x.classList.remove('on')); if ($('#ah', box).value < $('#ad', box).value) $('#ah', box).value = $('#ad', box).value; }));
+  let comidas = COMIDAS.slice();
+  $$('[data-c]', box).forEach((a) => a.onclick = () => { comidas = a.dataset.c.split(','); $$('[data-c]', box).forEach((x) => x.classList.toggle('on', x === a)); });
+  $('#ax', box).onclick = close;
+  $('#as', box).onclick = () => {
+    if (fam.length && !sel.size) { toast('Elige quién no come en casa'); return; }
+    const a = guardarAusencia({ quien: [...sel].filter((x) => x !== 'todos'), todos: !fam.length || sel.has('todos'), desde: $('#ad', box).value, hasta: $('#ah', box).value, comidas, nota: $('#an', box).value });
+    close();
+    onSave?.(a);
+    avisoAusencia(a);
+    App.render(true);
+  };
+}
+// Tras apuntar una ausencia: las raciones ya cuentan con ello; si hay menú esas semanas, se puede reajustar
+function avisoAusencia(a) {
+  const ws = [mondayOf(new Date(a.desde + 'T12:00:00')), mondayOf(new Date((a.hasta || a.desde) + 'T12:00:00'))].filter((w, i, xs) => xs.indexOf(w) === i && w >= mondayOf(new Date()) && Shared.get('menus', 'm' + w));
+  const txt = `🧳 Apuntado: ${ausenciaTexto(a)}. Las raciones del menú ya cuentan con ello.`;
+  if (!ws.length || !Gemini.key()) { toast(txt, null, 6000); return; }
+  toast(txt, { label: 'Reajustar el menú', fn: () => reajustarMenus(ws, 'Hay cambios en quién come en casa: adapta los platos de esos días.') }, 10000);
+}
+function reajustarMenus(ws, motivo) {
+  for (const w of ws) {
+    const m = Shared.get('menus', 'm' + w);
+    Jobs.start('menu', 'Menú reajustado', { semana: w, nivel: m ? m.nivel : Shared.data.salud.nivel, extra: motivo, ajustar: !!m });
+  }
+  toast('Reajustando el menú… te aviso al terminar');
+}
+
 function calibrate(dir) {
   const c = Shared.cfg();
   let k = c.ajusteRaciones || 1;
@@ -264,9 +419,11 @@ ${inventarioTexto()}
 Costumbres de la casa: ${Shared.cfg().patrones.join('; ') || 'ninguna'}.
 Menú de la semana: ${JSON.stringify(m.dias.map((x) => ({ dia: x.dia, comida: x.comida?.titulo, cena: x.cena?.titulo })))}
 Quieren cambiar la ${k} del ${d.dia} («${cur?.titulo || ''}»). Motivo: ${motivo || 'les apetece otra cosa'}.
-Propón 3 alternativas distintas entre sí, con nivel de salud parecido a ${m.nivel}/5, que encajen con el resto de la semana y aprovechen el inventario. Usa recetas del recetario si encajan (con su id).
+${(() => { const c = comensales(d.fecha, k); return c.fuera.length && !c.todos ? `Ese día no están ${listaNombres(c.fuera.map((p) => p.nombre))}; comen ${listaNombres(c.presentes.map((p) => p.nombre))} (${fmtNum(racionesDe(d.fecha, k))} raciones).` : ''; })()}
+Creatividad: ${creatividad()} sobre 5: ${CREATIVIDAD_IA[creatividad()]}
+Propón 3 alternativas distintas entre sí, con nivel de salud parecido a ${m.nivel}/5, que encajen con el resto de la semana y aprovechen el inventario. Usa recetas del recetario si encajan (con su id). En "falta" pon lo que habría que comprar (vacío si se hace con lo que hay; sin contar sal, aceite ni especias).
 Recetario: ${JSON.stringify(recetarioResumen())}
-Devuelve SOLO JSON: {"opciones": [{"titulo": "...", "id": "id o null", "salud": 1-5, "gusto": 1-5, "truco": "corto", "descongelar": "lo que haya que sacar del congelador la noche antes o vacío"}]}`;
+Devuelve SOLO JSON: {"opciones": [{"titulo": "...", "id": "id o null", "salud": 1-5, "gusto": 1-5, "truco": "corto", "descongelar": "lo que haya que sacar del congelador la noche antes o vacío", "falta": []}]}`;
     return this.call([{ text: prompt }], { timeout: 60000 });
   },
   async formats(items) {
@@ -294,11 +451,12 @@ Devuelve SOLO JSON: {"lista": [{"texto": "Leche entera · 1 brik de 1 L", "secci
       inventarioTexto() + ' Prioriza gastar lo fresco que caduca antes.',
       `Costumbres de la casa que debes respetar: ${Shared.cfg().patrones.join('; ') || 'ninguna'}.`,
       r ? `En casa se comen unas ${fmtNum(r)} raciones por comida.` : '',
+      quienComeTexto(input.semana),
       `Compran sobre todo en ${Shared.cfg().principal}.`,
       'Para cada plato añade "descongelar": lo que haya que sacar del congelador la noche anterior (o vacío).',
       platosAnt.length ? `Platos de la semana anterior (no los repitas): ${platosAnt.join(', ')}.` : '',
       enCurso && !actual ? `Hoy es ${todayStr()}: los días de esta semana anteriores a hoy ya han pasado; lo que importa es de hoy en adelante (devuelve igualmente los 7 días).` : '',
-      actual ? `Menú actual: ${JSON.stringify(actual.dias.map((x) => ({ fecha: x.fecha, comida: x.comida?.titulo, cena: x.cena?.titulo })))}. Hoy es ${todayStr()}: deja igual los días anteriores a hoy y cambia de hoy en adelante solo lo necesario para aprovechar el inventario actual.` : '',
+      actual ? `Menú actual: ${JSON.stringify(actual.dias.map((x) => ({ fecha: x.fecha, comida: x.comida?.titulo, cena: x.cena?.titulo })))}. Hoy es ${todayStr()}: deja igual los días anteriores a hoy y cambia de hoy en adelante solo lo necesario para aprovechar el inventario actual y adaptarse a quién come en casa.` : '',
     ].filter(Boolean).join('\n');
     return menuOrig({ ...input, extra });
   };
@@ -340,7 +498,7 @@ function viewInventory(v, [mode]) {
     <a class="btn btn-big ticket-btn" href="#/inventario/ticket" style="margin-top:8px">🧾 Foto del ticket de la compra</a>
     <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Fotos</a><button class="btn secondary grow" id="casero">🏠 Casero</button><button class="btn secondary grow" id="add">+ Añadir</button></div>
     ${al.length ? `<div class="card alert-card" style="margin-top:12px"><b>⚠ Avisos</b>${al.map((a) => `<div class="row al-row"><span class="grow small">${esc(a.txt)}</span>
-      ${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">✓ Gastado</button>` : ''}</div>`).join('')}
+      ${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">Gastado</button>` : ''}${avisoTick(a)}</div>`).join('')}
       ${Gemini.key() ? '<button class="btn small" id="gastar" style="margin-top:8px">✨ ¿Qué cocino para gastarlo?</button>' : ''}</div>` : ''}
     <div class="inv-cols">${Object.entries(LUGARES).map(([k, label]) => {
       const items = L.filter((i) => i.lugar === k).sort((a, b) => (a.caduca || '9999').localeCompare(b.caduca || '9999') || a.nombre.localeCompare(b.nombre, 'es'));
@@ -667,24 +825,37 @@ const Avisos = {
     }
     return out;
   },
+  // Cada aviso tiene una clave fija: si se marca como hecho (✓) no vuelve a salir, tampoco en el otro móvil
+  keyCad: (it) => `c|${it.id}|${it.caduca || ''}`,
+  keyDes: (x) => `d|${x.fecha}|${x.k}|${norm(x.nombre)}`,
+  hechos() { return new Set(Shared.list('avisos').map((x) => x.id)); },
+  marcar(key) { Shared.upsert('avisos', { id: key, fecha: todayStr() }); },
+  desmarcar(key) { Shared.remove('avisos', key); },
+  podar() {
+    if (ls.get('avisos_poda') === todayStr()) return;
+    ls.set('avisos_poda', todayStr());
+    const lim = addDays(todayStr(), -30);
+    Shared.list('avisos').filter((x) => (x.fecha || '') < lim).forEach((x) => Shared.remove('avisos', x.id));
+  },
   list() {
-    const out = [];
+    const out = [], hechos = this.hechos();
     for (const it of inv()) {
       const d = daysLeft(it);
       if (d == null || it.lugar === 'congelador') continue;
-      if (d <= 1) out.push({ tipo: 'caduca', it, txt: `${it.nombre}: ${d < 0 ? 'caducado' : d === 0 ? 'caduca hoy' : 'caduca mañana'} → gástalo o congélalo` });
+      if (d <= 1) out.push({ tipo: 'caduca', it, key: this.keyCad(it), txt: `${it.nombre}: ${d < 0 ? 'caducado' : d === 0 ? 'caduca hoy' : 'caduca mañana'} → gástalo o congélalo` });
     }
     const man = addDays(todayStr(), 1);
     for (const x of this.descongelar()) {
-      if (x.fecha === man) out.push({ tipo: 'descongelar', txt: `❄️ Saca hoy del congelador: ${x.nombre} (para ${x.k === 'comida' ? 'la comida' : 'la cena'} de mañana: ${x.plato})` });
-      else if (x.fecha === todayStr() && x.k === 'cena') out.push({ tipo: 'descongelar', txt: `❄️ Para la cena de hoy: ${x.nombre} (${x.plato}). Si sigue congelado, sácalo ya.` });
+      if (x.fecha === man) out.push({ tipo: 'descongelar', key: this.keyDes(x), txt: `❄️ Saca hoy del congelador: ${x.nombre} (para ${x.k === 'comida' ? 'la comida' : 'la cena'} de mañana: ${x.plato})` });
+      else if (x.fecha === todayStr() && x.k === 'cena') out.push({ tipo: 'descongelar', key: this.keyDes(x), txt: `❄️ Para la cena de hoy: ${x.nombre} (${x.plato}). Si sigue congelado, sácalo ya.` });
     }
-    return out;
+    return out.filter((a) => !hechos.has(a.key));
   },
   soon() { clearTimeout(this._t); this._t = setTimeout(() => this.snapshot(), 1000); },
   async snapshot() {
     try {
-      const data = { items: inv().map((i) => ({ nombre: i.nombre, caduca: i.caduca, lugar: i.lugar })), descongelar: this.descongelar() };
+      const hechos = this.hechos();
+      const data = { items: inv().filter((i) => !hechos.has(this.keyCad(i))).map((i) => ({ nombre: i.nombre, caduca: i.caduca, lugar: i.lugar })), descongelar: this.descongelar().filter((x) => !hechos.has(this.keyDes(x))) };
       const c = await caches.open('rcdata');
       await c.put('alertas.json', new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } }));
     } catch {}
@@ -696,6 +867,7 @@ const Avisos = {
     b.hidden = !n; b.textContent = n;
   },
   check() {
+    this.podar();
     this.badge();
     const al = this.list(); if (!al.length) return;
     const key = todayStr() + '|' + al.map((a) => a.txt).join('|');
@@ -719,11 +891,24 @@ const Avisos = {
     return false;
   },
 };
+const avisoTick = (a) => `<button class="tick-btn" data-aviso="${esc(a.key)}" aria-label="Hecho: ${esc(a.txt)}" title="Marcar como hecho">✓</button>`;
 function avisosHTML() {
   const al = Avisos.list();
   if (!al.length) return '';
-  return `<a class="card alert-card home-alert" href="#/inventario"><b>⚠ Para hoy</b>${al.slice(0, 4).map((a) => `<div class="small">${esc(a.txt)}</div>`).join('')}${al.length > 4 ? `<div class="small muted">y ${al.length - 4} más…</div>` : ''}</a>`;
+  return `<div class="card alert-card home-alert"><div class="row al-head"><b class="grow">⚠ Para hoy</b><a class="small" href="#/inventario">Inventario ›</a></div>
+    ${al.slice(0, 5).map((a) => `<div class="row al-row"><span class="grow small">${esc(a.txt)}</span>${avisoTick(a)}</div>`).join('')}
+    ${al.length > 5 ? `<a class="small muted" href="#/inventario">y ${al.length - 5} más…</a>` : ''}</div>`;
 }
+// ✓ en un aviso: queda hecho y desaparece (con deshacer)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-aviso]'); if (!b) return;
+  e.preventDefault();
+  const key = b.dataset.aviso;
+  Avisos.marcar(key);
+  b.closest('.al-row')?.classList.add('hecho');
+  setTimeout(() => App.render(true), 250);
+  toast('✓ Hecho', { label: 'Deshacer', fn: () => { Avisos.desmarcar(key); App.render(true); } });
+});
 
 /* ---------------- Lista de la compra ---------------- */
 function addToShopping(recs, origen) {
@@ -869,6 +1054,14 @@ function viewSettings(v) {
     </div>
 
     <div class="card stack">
+      <h3>🧺 Menú: ¿con lo que hay o creativo?</h3>
+      <div class="row"><span class="grow small">Creatividad</span><span id="crea-p">${puntos(creatividad())}</span></div>
+      <input type="range" id="crea" min="1" max="5" step="1" value="${creatividad()}" style="width:100%">
+      <div class="row small muted"><span class="grow">🏠 Con lo que hay en casa</span><span>✨ Muy creativo</span></div>
+      <p class="small" id="crea-txt" style="margin:0">${esc(CREATIVIDAD[creatividad()])}</p>
+    </div>
+
+    <div class="card stack">
       <h3>🍲 Costumbres de la casa</h3>
       <p class="muted small" style="margin:0">El menú semanal las respeta.</p>
       ${c.patrones.map((p, n) => `<div class="row pat"><span class="grow small">${esc(p)}</span><button class="icon-btn" data-pdel="${n}" aria-label="Quitar">${ICON.x}</button></div>`).join('')}
@@ -890,6 +1083,12 @@ function viewSettings(v) {
       <label class="field"><span>Clave de Google AI Studio (se guarda solo en este móvil)</span><input id="gkey" type="password" autocomplete="off" placeholder="AIza…" value="${esc(Gemini.key())}"></label>
       <div class="row"><button class="btn" id="gsave">Guardar</button><button class="btn secondary" id="gtest">Probar</button></div>
       <a class="small" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener">Conseguir una clave gratis</a>
+    </div>
+
+    <div class="card stack">
+      <h3>🗣️ Google Home</h3>
+      <p class="small" style="margin:0">${GHome.url() ? '<span class="dot-in ok"></span>Conectado en este móvil. Di «Ok Google, añade una tarea: berenjenas al frigorífico».' : 'Cambia el inventario hablando al altavoz: «Ok Google, añade una tarea: berenjenas al frigorífico».'}</p>
+      <a class="btn secondary" href="#/googlehome">${GHome.url() ? 'Ver órdenes y conexión' : 'Configurar Google Home'}</a>
     </div>
 
     <div class="card stack">
@@ -945,6 +1144,8 @@ function viewSettings(v) {
     Shared.setCfg({ supers: L, principal: L.includes(c.principal) ? c.principal : L[0] }); App.render(true);
   });
   $('#princ', v).onchange = (e) => Shared.setCfg({ principal: e.target.value });
+  $('#crea', v).oninput = (e) => { const n = +e.target.value; $('#crea-p', v).innerHTML = puntos(n); $('#crea-txt', v).textContent = CREATIVIDAD[n]; };
+  $('#crea', v).onchange = (e) => { Shared.setCfg({ creatividad: +e.target.value }); toast('Guardado: los próximos menús lo tendrán en cuenta'); };
   $('#keepn', v).onchange = (e) => Shared.setCfg({ keepNota: e.target.value.trim() || 'compra casa' });
   $('#zona', v).onchange = (e) => Shared.setCfg({ zona: e.target.value.trim() });
   $$('[data-pdel]', v).forEach((b) => b.onclick = () => { Shared.setCfg({ patrones: c.patrones.filter((_, i) => i !== +b.dataset.pdel) }); App.render(true); });

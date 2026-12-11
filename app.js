@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -672,7 +672,7 @@ const Gemini = {
     }
     throw last;
   },
-  async callModel(model, parts, { tool = null, timeout = 45000 } = {}) {
+  async callModel(model, parts, { tool = null, timeout = 45000, bg = false } = {}) {
     const key = this.key();
     if (!key) throw new Error('Falta la clave de Gemini. Ponla en Ajustes.');
     const body = { contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2 } };
@@ -680,7 +680,7 @@ const Gemini = {
     else if (tool === 'search') body.tools = [{ google_search: {} }];
     else body.generationConfig.responseMimeType = 'application/json';
     const ctrl = new AbortController();
-    this.ctrl = ctrl;
+    if (!bg) this.ctrl = ctrl; // las llamadas en segundo plano (bg) no se cancelan con el botón de las tareas
     let timedOut = false;
     const t = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeout);
     let r, j;
@@ -1034,7 +1034,7 @@ const App = {
     $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', nueva: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'inventario', imprimir: 'lista', voz: 'lista' }[this.route] || this.route)));
     const fn = {
       lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
-      temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint,
+      temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint, googlehome: viewGoogleHome,
       historial: viewHistory, valorar: viewRate,
       planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, inventario: viewInventory, categorias: viewCategories, tareas: viewJobs, voz: viewVoice,
     }[this.route] || viewList;
@@ -1119,7 +1119,8 @@ function viewRecipe(v, [id]) {
   const r = Store.get(id);
   if (!r) { v.innerHTML = '<div class="empty">Receta no encontrada.</div>'; App.setTitle('Receta', true); return; }
   App.setTitle(r.titulo, true);
-  const rc = typeof racionesCasa === 'function' ? racionesCasa() : null;
+  // raciones de casa; si la receta está en el menú de hoy, las de esa comida (sin los que no están)
+  const rc = typeof racionesPara === 'function' ? racionesPara(id) : typeof racionesCasa === 'function' ? racionesCasa() : null;
   let factor = App.factors[id] || (rc ? rc / r.raciones : 1);
 
   const draw = () => {

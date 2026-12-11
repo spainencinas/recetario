@@ -13,7 +13,7 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/\p{D
 
 /* ---------------- Datos compartidos (se guardan en OneDrive: _datos.json) ---------------- */
 const Shared = {
-  data: Object.assign({ categorias: DEFAULT_CATS.slice(), catMod: '', eventos: [], compra: [], familia: [], menus: [], salud: { nivel: 2.5, auto: true, objetivo: 4.5 }, saludMod: '' }, ls.get('shared', {})),
+  data: Object.assign({ categorias: DEFAULT_CATS.slice(), catMod: '', eventos: [], compra: [], familia: [], menus: [], ausencias: [], avisos: [], salud: { nivel: 2.5, auto: true, objetivo: 4.5 }, saludMod: '' }, ls.get('shared', {})),
   dirty: ls.get('shared_dirty', false),
   persist() { ls.set('shared', this.data); },
   touch() { this.persist(); this.dirty = true; ls.set('shared_dirty', true); Sync.soon(); },
@@ -32,7 +32,7 @@ const Shared = {
   remove(k, id) { const it = (this.data[k] || []).find((x) => x.id === id); if (it) { it._del = true; it.mod = nowISO(); this.touch(); } },
   merge(remote) {
     const d = this.data;
-    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets']) {
+    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets', 'ausencias', 'avisos']) {
       const map = new Map((d[k] || []).map((x) => [x.id, x]));
       for (const r of remote[k] || []) { const l = map.get(r.id); if (!l || (r.mod || '') > (l.mod || '')) map.set(r.id, r); }
       // limpiar borrados antiguos
@@ -94,6 +94,7 @@ Devuelve SOLO JSON: {"asignaciones": [{"id": "...", "categoria": "..."}]}`;
   },
   async menu({ semana, nivel, extra }) {
     nivel = Math.min(5, Math.max(1, +nivel || 3));
+    const crea = creatividad();
     const pasados = Shared.list('menus').filter((m) => m.semana < semana).sort((a, b) => b.semana.localeCompare(a.semana)).slice(0, 3);
     const opiniones = pasados.flatMap((m) => m.dias.flatMap((d) => ['comida', 'cena'].map((k) => d[k]).filter((c) => c && c.voto).map((c) => `${c.titulo}: ${c.voto === 1 ? 'les gustó' : 'no les gustó'}`)));
     const prompt = `Eres nutricionista infantil y cocinero de casa en España. Diseña el menú de comidas y cenas de 7 días (lunes a domingo, semana del ${semana}) para esta familia.
@@ -101,6 +102,8 @@ ${familiaTexto()}
 Nivel de "saludable" pedido: ${nivel} sobre 5 (1 = lo que más les gusta aunque sea poco sano, 5 = muy saludable aunque les guste menos).
 Qué significa este nivel para los 14 platos de la semana: ${nivelTexto(nivel)}
 Cúmplelo de verdad y puntúa cada plato con honestidad en "salud" (1 = comida rápida, frita o precocinada; 3 = comida casera normal; 5 = verdura, legumbre o pescado hechos de forma muy sana): la media debe quedar en ${nivel} (más o menos medio punto).
+Creatividad pedida: ${crea} sobre 5 (1 = solo con lo que hay en casa, 5 = muy creativo aunque haya que comprar). Qué significa: ${CREATIVIDAD_IA[crea]}${crea <= 2 ? ' Lo primero es usar lo que hay en casa; el nivel de saludable, todo lo que permita lo que hay.' : ''}${Shared.list('inventario').length < 5 ? ' El inventario apenas está apuntado: cuenta con una despensa normal de casa (pasta, arroz, legumbres, huevos, patatas, cebolla, tomate, conservas y congelados básicos).' : ''}
+En cada plato pon en "falta" lo que habría que comprar para hacerlo (vacío si se hace con lo que hay en el inventario; no cuentes sal, aceite, especias, harina ni azúcar).
 El objetivo es cambiar poco a poco los hábitos del hogar hacia una dieta más sana sin que los niños lo rechacen: mezcla platos que les encantan con versiones más sanas (ej. hamburguesa casera de ternera con pan integral y ensalada en vez de comida rápida), introduce verdura, legumbre y pescado de forma gradual y escondida si hace falta, y mantén algún capricho controlado.
 Usa recetas del recetario cuando encajen (indica su id) y propone otras cuando no.
 ${opiniones.length ? 'Opiniones de semanas anteriores: ' + opiniones.join('; ') + '.' : ''}
@@ -109,14 +112,16 @@ Recetario: ${JSON.stringify(recetarioResumen())}
 Para cada plato puntúa "salud" (1-5) y "gusto" de los niños (1-5) y da un "truco" corto (cómo hacerlo más sano o más atractivo para los niños).
 Devuelve SOLO JSON:
 {"resumen": "2 frases sobre el enfoque de esta semana y el pequeño paso hacia lo saludable",
- "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "...", "descongelar": ""}, "cena": {...}}]}`;
+ "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "...", "descongelar": "", "falta": []}, "cena": {...}}]}`;
+    // si el menú no encaja con el nivel pedido o pide comprar demasiado, se le pide una vez que lo corrija
+    const desde = Math.max(0, Math.round((new Date(todayStr() + 'T12:00:00') - new Date(semana + 'T12:00:00')) / 864e5));
+    const revisar = (r) => [...revisarNivel(r, nivel, { sin: crea <= 2 ? gruposQueNoHay() : {} }), ...revisarCompra(r, crea, desde)];
     const res = await this.call([{ text: prompt }], { timeout: 120000 });
-    // si el menú no encaja con el nivel pedido, se le pide una vez que lo corrija
-    const fallos = revisarNivel(res, nivel);
+    const fallos = revisar(res);
     if (!fallos.length) return res;
     try {
-      const res2 = await this.call([{ text: `${prompt}\n\nREVISIÓN: un primer menú no cumplía el nivel ${nivel}: ${fallos.join('; ')}. Corrígelo cambiando los platos que haga falta y devuelve el menú completo.` }], { timeout: 120000 });
-      return revisarNivel(res2, nivel).length <= fallos.length ? res2 : res;
+      const res2 = await this.call([{ text: `${prompt}\n\nREVISIÓN: un primer menú no cumplía lo pedido: ${fallos.join('; ')}. Corrígelo cambiando los platos que haga falta y devuelve el menú completo.` }], { timeout: 120000 });
+      return revisar(res2).length <= fallos.length ? res2 : res;
     } catch (e) { if (e.cancelled) throw e; return res; }
   },
   async recipeFromIdea(titulo, raciones, truco) {
@@ -142,7 +147,7 @@ const RE_PESCADO = /pescado|merluza|bacalao|salmon|atun|sardina|boqueron|caballa
 const RE_VERDURA = /verdura|ensalada|crema de|pure de|pisto|menestra|espinaca|acelga|brocoli|coliflor|calabac|berenjena|judias verdes|alcachofa|puerro|calabaza|champinon|seta|esparrago|gazpacho|salmorejo|hortaliza|wok|escalivada|ratatouille|parrillada/;
 const RE_FRITO = /(?<!so)frit|rebozad|nugget|precocinad|fingers|san jacobo|empanadill|churro|kebab|perrito|alitas/;
 const RE_CAPRICHO = /pizza|hamburguesa|nugget|(?<!so)frit|rebozad|perrito|kebab|lasana|canelon|carbonara|nata|bocadillo|sandwich|croqueta|empanad|tacos|nachos|alitas|san jacobo/;
-function revisarNivel(res, nivel) {
+function revisarNivel(res, nivel, { sin = {} } = {}) {
   const platos = (res?.dias || []).flatMap((d) => [d?.comida, d?.cena]).filter((c) => c && c.titulo).map((c) => norm(c.titulo));
   if (platos.length < 10) return [];
   const n = (re) => platos.filter((t) => re.test(t)).length;
@@ -150,13 +155,55 @@ function revisarNivel(res, nivel) {
   const k = Math.round(nivel), mal = [];
   const min = (que, hay, m) => { if (hay < m) mal.push(`${que}: hay ${hay} y deberían ser al menos ${m}`); };
   const max = (que, hay, m) => { if (hay > m) mal.push(`${que}: hay ${hay} y deberían ser como mucho ${m}`); };
-  if (k >= 3) { min('platos de legumbre', leg, k >= 5 ? 3 : 2); min('platos de pescado', pes, k >= 4 ? 3 : 2); max('fritos o precocinados', fri, k >= 5 ? 0 : k === 4 ? 1 : 2); }
-  if (k >= 4) min('platos con verdura u hortaliza', ver, k >= 5 ? 10 : 7);
+  if (k >= 3) { if (!sin.legumbre) min('platos de legumbre', leg, k >= 5 ? 3 : 2); if (!sin.pescado) min('platos de pescado', pes, k >= 4 ? 3 : 2); max('fritos o precocinados', fri, k >= 5 ? 0 : k === 4 ? 1 : 2); }
+  if (k >= 4 && !sin.verdura) min('platos con verdura u hortaliza', ver, k >= 5 ? 10 : 7);
   if (k <= 2) min('caprichos que les encantan (pizza, hamburguesa, fritos, pasta con nata…)', cap, k === 1 ? 4 : 2);
   const sal = (res?.dias || []).flatMap((d) => [d?.comida, d?.cena]).map((c) => +c?.salud).filter((x) => x > 0);
   const media = sal.length ? sal.reduce((a, b) => a + b, 0) / sal.length : null;
   if (media != null && Math.abs(media - nivel) > 0.75) mal.push(`la salud media de los platos es ${media.toFixed(1)} y se pidió ${nivel}`);
   return mal;
+}
+// Creatividad del menú (Ajustes): 1 = solo con lo que hay en casa … 5 = muy creativo, aunque haya que comprar
+const CREATIVIDAD = {
+  1: 'Solo con lo que hay en casa: platos de siempre y del recetario; no pide comprar nada (como mucho pan o fruta).',
+  2: 'Casi todo con lo que hay en casa: como mucho 2 o 3 cosas que comprar en la semana.',
+  3: 'Parte de lo que hay en casa y añade algún plato nuevo: hasta unas 5 cosas que comprar.',
+  4: 'Creativo: platos nuevos y variados; pedirá comprar algunos productos (hasta unos 8).',
+  5: 'Muy creativo: recetas nuevas y de otras cocinas; pedirá comprar lo que haga falta.',
+};
+const CREATIVIDAD_IA = {
+  1: 'haz TODOS los platos con lo que hay en el inventario (nevera, congelador y despensa). No pidas comprar nada; como mucho pan o fruta. Si hace falta, repite platos sencillos de siempre y del recetario.',
+  2: 'haz casi todo con lo que hay en el inventario; en toda la semana, como mucho 3 cosas que comprar (mejor frescos sueltos). Prefiere platos de siempre y del recetario.',
+  3: 'usa primero lo que hay en el inventario y añade algún plato nuevo; en la semana, como mucho unas 5 cosas que comprar.',
+  4: 'sé creativo: platos nuevos y variados que aprovechen lo que hay; puedes pedir comprar unas 8 cosas en la semana.',
+  5: 'sé muy creativo: recetas nuevas y de otras cocinas; aprovecha lo que caduca antes y pide comprar lo que haga falta.',
+};
+const LIM_COMPRA = { 1: 1, 2: 3, 3: 5, 4: 8, 5: Infinity };
+const creatividad = () => Math.min(5, Math.max(1, Math.round(+Shared.cfg?.()?.creatividad || 2)));
+// Lo que hay que comprar para los platos (de hoy en adelante), sin repetir ni contar lo básico
+function faltaDe(res, desde = 0) {
+  const vistos = new Set(), out = [];
+  (res?.dias || []).forEach((d, i) => {
+    if (i < desde) return;
+    for (const c of [d?.comida, d?.cena]) for (const x of Array.isArray(c?.falta) ? c.falta : []) {
+      const t = String(x || '').trim(), n = norm(t);
+      if (!t || BASICOS.test(n) || vistos.has(n)) continue;
+      vistos.add(n); out.push(t);
+    }
+  });
+  return out;
+}
+function revisarCompra(res, crea, desde = 0) {
+  const xs = faltaDe(res, desde), lim = LIM_COMPRA[crea] ?? 3;
+  return xs.length > lim ? [`hay que comprar ${xs.length} cosas (${xs.slice(0, 10).join(', ')}) y con creatividad ${crea} deberían ser como mucho ${lim}: cambia platos para usar lo que hay en casa`] : [];
+}
+// Con creatividad baja no se exige lo que no hay en casa (pescado, legumbre, verdura)
+const RE_VERDURA_INV = /verdura|ensalada|lechuga|tomate|zanahoria|pimiento|calabac|berenjena|espinaca|acelga|brocoli|coliflor|judia|alcachofa|puerro|calabaza|champinon|seta|esparrago|pepino|repollo|\bcol\b|guisante|menestra|pisto|gazpacho/;
+function gruposQueNoHay() {
+  const L = Shared.list('inventario');
+  if (L.length < 5) return {}; // inventario casi sin apuntar: no se sabe qué falta
+  const t = L.map((i) => norm(i.nombre)).join(' | ');
+  return { legumbre: !RE_LEGUMBRE.test(t), pescado: !RE_PESCADO.test(t), verdura: !RE_VERDURA_INV.test(t) };
 }
 function familiaTexto() {
   const fam = Shared.list('familia');
@@ -352,12 +399,18 @@ const COME_TXT = { '0.4': 'muy poco (ración de niño pequeño)', '0.6': 'poco (
 function viewFamily(v) {
   App.setTitle('Planes', false);
   const fam = Shared.list('familia');
+  const prox = Shared.list('ausencias').filter((a) => (a.hasta || a.desde) >= todayStr()).sort((a, b) => a.desde.localeCompare(b.desde));
+  const fueraHoy = (p) => { const ks = ['comida', 'cena'].filter((k) => comensales(todayStr(), k).fuera.some((x) => x.id === p.id)); return ks.length === 2 ? 'Hoy no come ni cena en casa' : ks.length ? `Hoy no ${ks[0] === 'cena' ? 'cena' : 'come'} en casa` : ''; };
   v.innerHTML = plansTabs('familia') + `
     <p class="muted small">Cuenta qué le gusta y qué no a cada uno, y cuánto come. Con eso calculo las raciones y la IA prepara el menú, las ideas y la compra.</p>
     ${racionesCasa() ? `<div class="card small" style="margin-bottom:10px">🍽 En casa coméis unas <b>${fmtNum(racionesCasa())} raciones</b> por comida.</div>` : ''}
+    <div class="card stack aus-card" style="margin-bottom:10px"><b>🧳 Quién no come en casa</b>
+      ${prox.length ? prox.map((a) => `<div class="row aus-row"><span class="grow small">${esc(ausenciaTexto(a))}</span><button class="icon-btn" data-adel="${a.id}" aria-label="Quitar">${ICON.x}</button></div>`).join('') : '<p class="small muted" style="margin:0">Todos coméis en casa. Si alguien está fuera unos días o los niños comen con los abuelos, apúntalo y el menú, las raciones y la compra lo tienen en cuenta.</p>'}
+      <button class="btn secondary" id="aus-add">🧳 Alguien no come en casa</button></div>
     ${fam.map((p) => `<div class="card" style="margin-bottom:10px"><div class="row"><b class="grow">${esc(p.nombre)}${p.edad ? ` <span class="muted small">· ${esc(p.edad)} años</span>` : ''}</b>
       <button class="btn small secondary" data-edit="${p.id}">Editar</button></div>
       <div class="small muted">🍽 Come ${esc(COME_TXT[String(parseNum(p.come) || comeDefault(p))] || 'normal')}</div>
+      ${fueraHoy(p) ? `<div class="small">🧳 ${esc(fueraHoy(p))}</div>` : ''}
       ${p.gusta ? `<div class="small">😋 ${esc(p.gusta)}</div>` : ''}${p.noGusta ? `<div class="small">🙅 ${esc(p.noGusta)}</div>` : ''}${p.alergias ? `<div class="small" style="color:var(--danger)">⚠ ${esc(p.alergias)}</div>` : ''}</div>`).join('')}
     <div id="form"></div>
     <button class="btn" id="add" style="width:100%">+ Añadir persona</button>`;
@@ -382,16 +435,24 @@ function viewFamily(v) {
   };
   $('#add', v).onclick = () => form();
   $$('[data-edit]', v).forEach((b) => b.onclick = () => form({ ...Shared.get('familia', b.dataset.edit) }));
+  $('#aus-add', v).onclick = () => ausenciaSheet();
+  $$('[data-adel]', v).forEach((b) => b.onclick = () => {
+    const a = Shared.get('ausencias', b.dataset.adel); if (!a) return;
+    Shared.remove('ausencias', a.id); App.render(true);
+    toast('Quitado: ' + ausenciaTexto(a), { label: 'Deshacer', fn: () => { a._del = false; Shared.upsert('ausencias', a); App.render(true); } });
+  });
 }
 
 /* --- Menú semanal --- */
 function mondayOf(d) { d = new Date(d); const k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); return localISO(d); }
 function addDays(s, n) { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return localISO(d); }
+function puntos(n) { n = Math.round(n || 0); return `<span class="puntos" aria-label="${n} de 5">${'●'.repeat(n)}<span class="off">${'●'.repeat(Math.max(0, 5 - n))}</span></span>`; }
 function stars(n, cls = '') { n = Math.round(n || 0); return `<span class="stars ${cls}">${'★'.repeat(n)}<span class="off">${'★'.repeat(Math.max(0, 5 - n))}</span></span>`; }
 function saveMenu(input, res) {
   if (!Array.isArray(res?.dias) || !res.dias.length) throw new Error('no ha llegado ningún día');
   const prevM = Shared.get('menus', 'm' + input.semana);
-  const m = { id: 'm' + input.semana, semana: input.semana, nivel: input.nivel, resumen: res.resumen || '', dias: res.dias.slice(0, 7).map((d, i) => ({ fecha: addDays(input.semana, i), dia: d.dia || DIAS_SEMANA[i], comida: d.comida || null, cena: d.cena || null })) };
+  const plato = (c) => (c && c.titulo ? { ...c, falta: (Array.isArray(c.falta) ? c.falta : []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6) } : null);
+  const m = { id: 'm' + input.semana, semana: input.semana, nivel: input.nivel, resumen: res.resumen || '', dias: res.dias.slice(0, 7).map((d, i) => ({ fecha: addDays(input.semana, i), dia: d.dia || DIAS_SEMANA[i], comida: plato(d.comida), cena: plato(d.cena) })) };
   if (input.jobKey) m.job = input.jobKey;
   if (prevM) m.dias.forEach((d, i) => ['comida', 'cena'].forEach((k) => { const o = prevM.dias[i]?.[k]; if (o && d[k] && o.titulo === d[k].titulo && o.voto) d[k].voto = o.voto; }));
   // lo que ya ha pasado esta semana se queda como estaba (o vacío si no había menú)
@@ -433,6 +494,11 @@ function viewMenu(v) {
     : faltan.length === 1 ? `✨ Preparar el menú de ${nombreW(faltan[0])}`
     : m ? `🔄 Rehacer el menú de ${nombreW(semana)}` : '✨ Generar menú de la semana';
   const avg = (k) => { const xs = m ? m.dias.flatMap((d) => [d.comida, d.cena]).filter((c) => c && c[k] != null).map((c) => +c[k] || 0) : []; return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0; };
+  const ausW = ausenciasSemana(semana);
+  // lo que hay que comprar: platos de hoy en adelante que sí se comen en casa
+  const futuros = m ? { dias: m.dias.map((d) => (d.fecha < todayStr() ? {} : { comida: comensales(d.fecha, 'comida').todos ? null : d.comida, cena: comensales(d.fecha, 'cena').todos ? null : d.cena })) } : null;
+  const compraW = m ? faltaDe(futuros) : [];
+  const conFalta = m && m.dias.some((d) => Array.isArray(d.comida?.falta) || Array.isArray(d.cena?.falta));
   v.innerHTML = plansTabs('menu') + `
     <div class="seg small-seg week-seg">${[[hoyW, 'Esta semana'], [sigW, 'La que viene']].map(([w, l]) => `<a href="javascript:void 0" data-w="${w}" class="${semana === w ? 'on' : ''}">${l}${Shared.get('menus', 'm' + w) ? ' ✓' : ''}</a>`).join('')}</div>
     <div class="row" style="margin:6px 0 10px"><button class="btn small secondary" id="pw" aria-label="Semana anterior">‹</button><b class="grow center">Semana del ${fmtW(semana)} al ${fmtW(addDays(semana, 6))}</b><button class="btn small secondary" id="nw" aria-label="Semana siguiente">›</button></div>
@@ -446,14 +512,25 @@ function viewMenu(v) {
       <label class="row small" style="gap:8px"><input type="checkbox" id="auto" ${sal.auto ? 'checked' : ''}> Subir medio punto de salud cada semana (hasta ${sal.objetivo || 4.5} ★) para cambiar el hábito poco a poco</label>
       <input id="extra" placeholder="Peticiones (opcional): poco tiempo el martes, cena ligera…">
       <a class="small" href="#/ajustes" style="color:var(--muted)">🍲 Costumbres: ${esc((Shared.cfg ? Shared.cfg().patrones : []).join(' · ') || 'ninguna')} <u>editar</u></a>
+      <a class="small" href="#/ajustes" style="color:var(--muted)">🧺 Creatividad ${puntos(creatividad())}: ${esc(CREATIVIDAD[creatividad()].split(':')[0])} <u>cambiar</u></a>
       <button class="btn btn-big" id="gen" ${running ? 'disabled' : ''}>${genTxt}</button>
       ${!running && m && faltan.length && !faltan.includes(semana) ? `<button class="btn secondary small" id="regen">🔄 Rehacer el menú de ${nombreW(semana)}</button>` : ''}
       ${!Gemini.key() ? '<p class="muted small">Necesita la clave de Gemini (Ajustes).</p>' : ''}
     </div>
-    ${m ? `<div class="card" style="margin-top:12px"><div class="row"><span class="grow small">Salud media ${stars(avg('salud'))}</span><span class="small">Gusto niños ${stars(avg('gusto'), 'kid')}</span></div>${m.resumen ? `<p class="small" style="margin:8px 0 0">💡 ${esc(m.resumen)}</p>` : ''}</div>
+    <div class="card aus-card small" style="margin-top:12px">${ausW.length ? `<b>🧳 No comen en casa</b>${ausW.map((a) => `<div>${esc(ausenciaTexto(a))}</div>`).join('')}` : '<span class="muted">🏠 Esta semana coméis todos en casa.</span>'}
+      <button class="btn small secondary" id="aus-add">🧳 Alguien no come en casa</button></div>
+    ${m ? `<div class="card" style="margin-top:12px"><div class="row"><span class="grow small">Salud media ${stars(avg('salud'))}</span><span class="small">Gusto niños ${stars(avg('gusto'), 'kid')}</span></div>${m.resumen ? `<p class="small" style="margin:8px 0 0">💡 ${esc(m.resumen)}</p>` : ''}
+        ${compraW.length ? `<div class="compra-menu"><span class="small">🛒 Para este menú hay que comprar: <b>${esc(compraW.join(', '))}</b></span><button class="btn small secondary" id="falta-add">Añadir a la compra</button></div>` : conFalta ? '<p class="small" style="margin:8px 0 0">🏠 Todo con lo que hay en casa.</p>' : ''}</div>
       <div class="menu-days">${m.dias.map((d, i) => `<div class="day ${d.fecha === todayStr() ? 'today' : ''}"><div class="dname">${esc(d.dia || '')} <span class="muted small">${fmtW(d.fecha)}</span></div>
-        ${['comida', 'cena'].map((k) => d[k] ? `<div class="meal">
+        ${['comida', 'cena'].map((k) => {
+          const c = comensales(d.fecha, k);
+          if (c.todos) return `<div class="meal fuera"><span class="mk">${k === 'comida' ? '☀️' : '🌙'}</span> <span class="small">🧳 Nadie ${k === 'comida' ? 'come' : 'cena'} en casa${c.nota ? ` · ${esc(c.nota)}` : ''}</span></div>`;
+          const quien = c.fuera.length ? `<div class="small quien">👥 ${fmtNum(racionesDe(d.fecha, k))} raciones · sin ${esc(listaNombres(c.fuera.map((p) => p.nombre)))}${c.nota ? ` (${esc(c.nota)})` : ''}</div>` : '';
+          if (!d[k]) return quien ? `<div class="meal"><span class="mk">${k === 'comida' ? '☀️' : '🌙'}</span>${quien}</div>` : '';
+          return `<div class="meal">
           <div class="row"><span class="mk">${k === 'comida' ? '☀️' : '🌙'}</span><b class="grow">${d[k].id && Store.get(d[k].id) ? `<a href="#/receta/${d[k].id}">${esc(d[k].titulo)}</a>` : esc(d[k].titulo)}</b></div>
+          ${quien}
+          ${d[k].falta?.length ? `<div class="small falta">🛒 Falta: ${esc(d[k].falta.join(', '))}</div>` : ''}
           ${d[k].salud != null || d[k].gusto != null ? `<div class="row small"><span>🥦 ${stars(d[k].salud)}</span><span>😋 ${stars(d[k].gusto, 'kid')}</span></div>` : ''}
           ${d[k].truco ? `<div class="small muted">💡 ${esc(d[k].truco)}</div>` : ''}
           ${d[k].descongelar ? `<div class="small thaw">❄️ La noche antes, saca del congelador: ${esc(d[k].descongelar)}</div>` : ''}
@@ -462,7 +539,8 @@ function viewMenu(v) {
             <button class="btn small ${d[k].voto === -1 ? '' : 'secondary'}" data-vote="${i}:${k}:-1">👎</button>
             ${Gemini.key() ? `<button class="btn small secondary" data-alt="${i}:${k}">🔄 Cambiar</button>` : ''}
             ${d[k].id && Store.get(d[k].id) ? '' : `<button class="btn small secondary" data-idea="${i}:${k}">📝 Crear receta</button>`}
-          </div></div>` : '').join('')}</div>`).join('')}</div>
+          </div></div>`;
+        }).join('')}</div>`).join('')}</div>
       <div class="row" style="margin-top:12px"><button class="btn secondary grow" id="shop">🛒 Ingredientes a la compra</button><button class="btn secondary grow" id="pdf">📤 Compartir PDF</button></div>
       ${Gemini.key() ? '<button class="btn secondary" id="rework" style="width:100%;margin-top:8px">🔄 Reajustar con lo que hay en el inventario</button>' : ''}` : ''}`;
   $$('[data-w]', v).forEach((a) => a.onclick = () => { App.menuWeek = a.dataset.w; App.render(true); });
@@ -516,6 +594,7 @@ function viewMenu(v) {
     App.render(true);
   };
   $('#regen', v) && ($('#regen', v).onclick = () => genW(semana));
+  $('#aus-add', v).onclick = () => ausenciaSheet();
   if (!m) return;
   $$('[data-vote]', v).forEach((b) => b.onclick = () => {
     const [i, k, val] = b.dataset.vote.split(':'); const c = m.dias[+i][k];
@@ -528,11 +607,18 @@ function viewMenu(v) {
     toast('Escribiendo la receta… te aviso al terminar');
   });
   $('#shop', v).onclick = () => {
-    const rs = m.dias.filter((d) => d.fecha >= todayStr()).flatMap((d) => [d.comida, d.cena]).filter((c) => c && c.id && Store.get(c.id)).map((c) => ({ rid: c.id, raciones: racionesCasa() || 4 }));
+    const comidas = m.dias.filter((d) => d.fecha >= todayStr()).flatMap((d) => ['comida', 'cena'].map((k) => ({ c: d[k], r: racionesDe(d.fecha, k) }))).filter((x) => x.c && x.r !== 0);
+    const rs = comidas.filter((x) => x.c.id && Store.get(x.c.id)).map((x) => ({ rid: x.c.id, raciones: x.r || 4 }));
     const n = addToShopping(rs, 'Menú ' + fmtW(semana));
-    const nuevos = m.dias.flatMap((d) => [d.comida, d.cena]).filter((c) => c && !(c.id && Store.get(c.id)));
-    toast(`${n} ingredientes añadidos${nuevos.length ? `. ${nuevos.length} platos no están en el recetario: créalos con "Crear receta" para sumar sus ingredientes` : ''}`, null, 7000);
+    const sinReceta = comidas.filter((x) => !(x.c.id && Store.get(x.c.id)));
+    const f = addTextsToShopping(faltaDe({ dias: sinReceta.map((x) => ({ comida: x.c })) }), 'Menú ' + fmtW(semana));
+    const sinDatos = sinReceta.filter((x) => !Array.isArray(x.c.falta)).length;
+    toast(`${n + f} cosas añadidas a la compra${sinDatos ? `. ${sinDatos} platos no están en el recetario: créalos con "Crear receta" para sumar sus ingredientes` : ''}`, null, 7000);
   };
+  $('#falta-add', v) && ($('#falta-add', v).onclick = () => {
+    const k = addTextsToShopping(compraW, 'Menú ' + fmtW(semana));
+    toast(k ? `🛒 ${k} ${k === 1 ? 'cosa añadida' : 'cosas añadidas'} a la compra` : 'Ya estaba todo en la lista de la compra', { label: 'Ver', fn: () => (location.hash = '#/compra') }, 6000);
+  });
   $('#pdf', v).onclick = () => Pdf.shareMenu(m);
   $('#rework', v) && ($('#rework', v).onclick = () => { reworkMenu(); App.render(true); });
   $$('[data-alt]', v).forEach((b) => b.onclick = () => { const [i, k] = b.dataset.alt.split(':'); changeDish(m, +i, k); });
@@ -792,11 +878,13 @@ const Pdf = {
       const blob = await this.build(title, [async (c) => {
         c.text(title, 20, 'bold', c.green);
         if (m.resumen) c.text(m.resumen, 10.5, 'italic');
+        const compra = faltaDe({ dias: m.dias.map((d) => (d.fecha < todayStr() ? {} : d)) });
+        if (compra.length) c.text('Hay que comprar: ' + compra.join(', '), 10.5, 'normal');
         c.y += 3;
         for (const d of m.dias) {
           if (!d.comida && !d.cena) continue;
           c.ensure(22); c.text(`${d.dia || ''} ${fmt(d.fecha)}`, 13, 'bold', c.green);
-          for (const k of ['comida', 'cena']) { const x = d[k]; if (!x) continue; c.text(`${k === 'comida' ? 'Comida' : 'Cena'}: ${x.titulo}${x.salud != null ? `   (salud ${x.salud}/5 · gusto ${x.gusto ?? '-'}/5)` : ''}`, 11, 'normal', undefined, 2); if (x.truco) c.text('Truco: ' + x.truco, 9.5, 'italic', [110, 116, 100], 6); }
+          for (const k of ['comida', 'cena']) { const x = d[k]; if (comensales(d.fecha, k).todos) { c.text(`${k === 'comida' ? 'Comida' : 'Cena'}: fuera de casa`, 11, 'italic', [110, 116, 100], 2); continue; } if (!x) continue; c.text(`${k === 'comida' ? 'Comida' : 'Cena'}: ${x.titulo}${x.salud != null ? `   (salud ${x.salud}/5 · gusto ${x.gusto ?? '-'}/5)` : ''}`, 11, 'normal', undefined, 2); if (x.truco) c.text('Truco: ' + x.truco, 9.5, 'italic', [110, 116, 100], 6); }
           c.y += 2;
         }
       }]);

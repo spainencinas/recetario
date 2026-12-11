@@ -19,6 +19,7 @@ function vozEjemplos() {
     ['🍳', 'Cocinar', [b ? `Quiero hacer «${b}» para 12` : 'Quiero hacer lentejas para 12', 'Pon un temporizador de 12 minutos para la pasta']],
     ['📅', 'Menú', ['El jueves cenamos pizza casera', 'Haz el menú de la semana que viene con más pescado']],
     ['🛒', 'Compra', ['Añade a la compra leche, pan y dos kilos de naranjas']],
+    ['🧳', 'Quién come en casa', [`Esta semana ${Shared.list('familia')[0]?.nombre || 'Pablo'} está fuera`, 'Mañana los niños comen en casa de los abuelos']],
     ['🎉', 'Eventos', [a ? `Para Nochebuena somos 20 y haremos «${a}»` : 'Para Nochebuena somos 20']],
   ];
 }
@@ -81,6 +82,8 @@ Menú apuntado: ${menus || 'ninguno'}.
 Nivel de «saludable» del menú ahora: ${nivelActual()} sobre 5 (1 = lo que más les gusta, 5 = muy saludable).
 Eventos próximos: ${JSON.stringify(eventos)}.
 ${rc ? `En casa se comen unas ${fmtNum(rc)} raciones por comida.` : ''}
+Familia (id, nombre, edad): ${JSON.stringify(Shared.list('familia').map((p) => ({ id: p.id, nombre: p.nombre, edad: p.edad || null })))}.
+Ausencias apuntadas: ${JSON.stringify(Shared.list('ausencias').filter((a) => (a.hasta || a.desde) >= todayStr()).map(ausenciaTexto))}.
 Devuelve SOLO JSON:
 {"dicho": "lo que ha dicho la persona, tal cual", "resumen": "frase corta con lo que vas a hacer", "acciones": [ACCION, ...]}
 Cada ACCION es uno de estos objetos. Pon una acción por cada cosa que pida, en el mismo orden:
@@ -91,6 +94,7 @@ Cada ACCION es uno de estos objetos. Pon una acción por cada cosa que pida, en 
 - {"tipo": "menu_plato", "fecha": "AAAA-MM-DD", "comida": "comida" o "cena", "titulo": "nombre del plato", "id": "id del recetario o null"}: poner o cambiar un plato concreto del menú.
 - {"tipo": "menu_generar", "semana": "AAAA-MM-DD del lunes de esa semana", "dos_semanas": true o false, "peticiones": "lo que pida o vacío"}: hacer o rehacer el menú. Si no dice de qué semana, o pide esta y la siguiente, pon el lunes de esta semana y "dos_semanas": true; si pide una semana concreta, "dos_semanas": false.
 - {"tipo": "menu_salud", "cambio": "mas" | "menos" | null, "nivel": número de 1 a 5 o null, "rehacer": true o false}: quiere que la comida de casa (el menú) sea más saludable o más a su gusto (menos saludable). "nivel" solo si dice uno concreto («un 4», «lo más sano posible» = 5, «lo que más les guste» = 1); si no, "cambio". "rehacer": true salvo que diga que es para más adelante.
+- {"tipo": "ausencia", "quien": ["id de la familia", ...] o ["todos"], "desde": "AAAA-MM-DD", "hasta": "AAAA-MM-DD", "comidas": ["comida", "cena"], "nota": "motivo corto o vacío", "quitar": false}: alguien de la familia (o toda) no come o no cena en casa unos días, para que el menú, las raciones y la compra lo tengan en cuenta: «esta semana Pablo está fuera», «mañana los niños comen en casa de los abuelos», «el sábado cenamos fuera». Si dice que al final sí come en casa, "quitar": true.
 - {"tipo": "compra", "productos": ["leche", "2 kg de naranjas"]}: añadir cosas a la lista de la compra.
 - {"tipo": "temporizador", "segundos": número, "etiqueta": "para qué es"}
 - {"tipo": "evento", "id": "id si es un evento de la lista o null", "nombre": "...", "fecha": "AAAA-MM-DD o null", "personas": número o null, "recetas": [{"id": "id del recetario", "raciones": número o null}]}: preparar una comida especial (cumpleaños, Navidad, amigos…).
@@ -99,6 +103,7 @@ Reglas:
 - Usa solo los id del recetario de arriba. Si nombra una receta que no está, díselo en una "respuesta" (o usa "receta_nueva" si quiere crearla).
 - Las fechas, siempre desde hoy: «el jueves» es el próximo jueves (hoy si hoy es jueves); «la semana que viene» empieza el lunes siguiente.
 - Si dice para cuántas personas o raciones, ponlo en "raciones" o en "personas".
+- Ausencias: «los niños» son los menores de edad de la familia; «esta semana» es de hoy al domingo; «está fuera», «se va de viaje» o «de campamento» es comida y cena; «comen en casa de…» es solo la comida (salvo que diga que se quedan a cenar o a dormir); «cenamos fuera» es solo la cena de toda la familia.
 - No inventes cosas que no ha pedido. Si no entiendes nada, devuelve solo una "respuesta" pidiéndole que lo repita.
 Reglas del inventario:
 ${reglasInv}`;
@@ -196,6 +201,13 @@ function vozNorm(a) {
       if (o.nivel === ahora) o.err = o.nivel >= 5 ? 'Ya está en lo más saludable.' : o.nivel <= 1 ? 'Ya está en lo que más les gusta.' : 'Ya está en ese nivel.';
       return o;
     }
+    case 'ausencia': {
+      Object.assign(o, normAusencia(a));
+      o.quitar = a.quitar === true || a.quitar === 'true';
+      if (!o.todos && !o.quien.length) o.err = Shared.list('familia').length ? 'No sé de quién hablas: revisa los nombres en Planes → Familia.' : 'Primero apunta a la familia en Planes → Familia.';
+      else if (o.quitar) { o.borrar = ausenciasQueCoinciden(o); if (!o.borrar.length) o.err = 'No había nada apuntado para esos días.'; }
+      return o;
+    }
     case 'compra':
       o.productos = (Array.isArray(a.productos) ? a.productos : []).map((x) => String(x || '').trim()).filter(Boolean);
       return o.productos.length ? o : null;
@@ -258,6 +270,19 @@ function vozCard(a, n) {
       body = a.err ? '' : `<p class="small" style="margin:0">Nivel ${fmtNum(a.antes)} ${stars(a.antes)} → ${fmtNum(a.nivel)} ${stars(a.nivel)}</p>
         <p class="small muted" style="margin:6px 0 0">${esc(cap(nivelTexto(a.nivel)))}</p>
         <p class="small" style="margin:6px 0 0">${a.rehacer && hay ? 'Rehago el menú desde hoy y el de la semana que viene.' : a.rehacer ? 'Preparo el menú de esta semana y la siguiente con este nivel.' : 'Lo guardo para los próximos menús.'}${!mas && sal.auto ? ' Y dejo de subir medio punto cada semana.' : ''}</p>`;
+      break;
+    }
+    case 'ausencia': {
+      const varios = !a.todos && a.quien.length > 1;
+      const verbo = a.comidas.length === 2 ? (varios ? 'comen ni cenan' : 'come ni cena') : a.comidas[0] === 'cena' ? (varios ? 'cenan' : 'cena') : varios ? 'comen' : 'come';
+      const quien = a.todos ? 'toda la familia' : quienesTexto(a);
+      h = head(a.quitar ? '🏠' : '🧳', a.quitar ? `${esc(cap(quien))} sí ${verbo.replace(' ni ', ' y ')} en casa` : a.todos ? `Nadie ${verbo} en casa` : `${esc(quien)} no ${verbo} en casa`);
+      if (a.err) break;
+      if (a.quitar) { body = `<p class="small" style="margin:0">${esc(ausenciaTexto(a).replace(/^[^:]*: /, ''))}</p><p class="small muted" style="margin:6px 0 0">Cambia lo apuntado: ${a.borrar.map((x) => esc(ausenciaTexto(x))).join('; ')}</p>`; break; }
+      const fam = Shared.list('familia'), quedan = fam.filter((p) => !a.quien.includes(p.id));
+      const r = Math.max(1, Math.round(quedan.reduce((x, p) => x + (parseNum(p.come) || comeDefault(p)), 0) * (Shared.cfg().ajusteRaciones || 1) * 2) / 2);
+      body = `<p class="small" style="margin:0">${esc(ausenciaTexto(a).replace(/^[^:]*: /, ''))}</p>
+        <p class="small muted" style="margin:6px 0 0">${a.todos || !quedan.length ? 'Esa comida queda libre en el menú.' : `El menú, las raciones y la compra lo tienen en cuenta: ${fmtNum(r)} raciones en vez de ${fmtNum(racionesCasa() || r)}.`}</p>`;
       break;
     }
     case 'compra':
@@ -382,6 +407,12 @@ function viewVoiceResult(v) {
             hechos.push(`${mas ? '🥦 Más saludable' : '😋 Más a su gusto'}: nivel ${fmtNum(a.antes)} → ${fmtNum(a.nivel)}${a.rehacer ? '; rehaciendo el menú, te aviso al terminar' : ''}`);
             break;
           }
+          case 'ausencia': {
+            if (a.quitar) { quitarAusencia(a); hechos.push(`🏠 Apuntado: ${quienesTexto(a)} sí ${a.comidas.length === 2 ? 'come y cena' : a.comidas[0] === 'cena' ? 'cena' : 'come'} en casa (${ausenciaTexto(a).replace(/^[^:]*: /, '').replace(/ · (comida y cena|comida|cena)$/, '')})`); }
+            else { const x = guardarAusencia(a); hechos.push(`🧳 Apuntado: ${ausenciaTexto(x)}. Las raciones del menú ya cuentan con ello`); }
+            links.set('#/planes/menu', 'Ver el menú');
+            break;
+          }
           case 'compra': {
             const k = addTextsToShopping(a.productos, 'Por voz');
             hechos.push(k ? `🛒 ${k} ${k === 1 ? 'cosa añadida' : 'cosas añadidas'} a la compra` : '🛒 Eso ya estaba en la lista de la compra'); links.set('#/compra', 'Ver la compra');
@@ -424,7 +455,7 @@ function viewVoiceResult(v) {
       if (hechos.length) toast(hechos.join(' · '), null, 6000);
       if (f) App.factors[nav.r.id] = f;
       if (!nav.cocinar) { location.hash = '#/receta/' + nav.r.id; return; }
-      if (Cook.start(nav.r.id, f || App.factors[nav.r.id] || (racionesCasa() ? racionesCasa() / nav.r.raciones : 1))) return;
+      if (Cook.start(nav.r.id, f || App.factors[nav.r.id] || (racionesPara(nav.r.id) ? racionesPara(nav.r.id) / nav.r.raciones : 1))) return;
       fallos.push(`Ya tienes ${MAX_SESSIONS} recetas en marcha: cierra una para cocinar «${nav.r.titulo}»`);
       links.set('#/receta/' + nav.r.id, 'Ver la receta');
     }
