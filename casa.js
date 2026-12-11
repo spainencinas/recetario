@@ -46,7 +46,7 @@ function inventarioTexto() {
   if (!L.length) return 'Inventario: no lo tienen apuntado.';
   return 'Inventario de casa: ' + L.map((i) => {
     const d = daysLeft(i);
-    return `${i.nombre}${i.cantidad != null ? ` (${fmtNum(i.cantidad)} ${i.unidad || ''})`.replace(' )', ')') : ''} [${i.lugar}${d != null ? (d < 0 ? ', caducado' : `, caduca en ${d} días`) : ''}]`;
+    return `${i.nombre}${i.cantidad != null ? ` (${fmtNum(i.cantidad)} ${i.unidad || ''})`.replace(' )', ')') : ''} [${i.lugar}${i.casero ? ', casero' : ''}${d != null ? (d < 0 ? ', caducado' : `, caduca en ${d} días`) : ''}]`;
   }).join('; ') + '.';
 }
 
@@ -201,7 +201,7 @@ function buildShopping(recs) {
 }
 
 /* ---------------- Gemini: casa ---------------- */
-const CAMBIOS_REGLAS = `Devuelve SOLO JSON: {"cambios": [{"accion": "añadir|gastar|quitar|congelar|descongelar|ajustar", "nombre": "...", "cantidad": número o null, "unidad": "g|kg|ml|l|ud|paquete|bote|...", "lugar": "nevera|congelador|despensa", "caduca": "AAAA-MM-DD o null"}], "resumen": "frase corta de lo que has entendido"}
+const CAMBIOS_REGLAS = `Devuelve SOLO JSON: {"cambios": [{"accion": "añadir|gastar|quitar|congelar|descongelar|ajustar", "nombre": "...", "cantidad": número o null, "unidad": "g|kg|ml|l|ud|paquete|bote|...", "lugar": "nevera|congelador|despensa", "caduca": "AAAA-MM-DD o null", "casero": false}], "resumen": "frase corta de lo que has entendido"}
 Reglas:
 - Si se refiere a algo que ya está en el inventario, usa exactamente ese nombre.
 - "añadir": lo que se ha comprado o traído. Estima una caducidad razonable desde hoy: carne y pescado frescos 2-3 días, verdura 5-7, fruta 5-10, leche abierta 4, yogures 15, huevos 20, congelado 90 días, despensa sin fecha salvo que la digan.
@@ -209,7 +209,8 @@ Reglas:
 - "quitar": se ha tirado o ya no queda.
 - "congelar" / "descongelar": cambia de sitio.
 - "ajustar": la cantidad total que queda ahora.
-- Cantidades en números (medio kilo = 0.5 kg; una docena = 12 ud).`;
+- Cantidades en números (medio kilo = 0.5 kg; una docena = 12 ud).
+- Comida casera («he hecho natillas, hay 6 tarrinas», «he congelado 4 tuppers de sopa», «tenemos 3 botes de lomo de orza»): "añadir" con "casero": true. "nombre" = el plato («Natillas», «Sopa de cocido», «Lomo de orza»); "cantidad" = número de envases y "unidad" = el envase que diga (tarrinas, tuppers, botes, flaneras…) o «envases» si no lo dice. "lugar": nevera salvo que diga otro sitio (el lomo de orza y las conservas caseras en aceite o manteca, despensa). Caducidad desde hoy: postres caseros (natillas, flan, arroz con leche, cuajada) 3 días; sopas, cremas, purés, guisos y salsas 3 días en la nevera y 90 en el congelador; lomo de orza y conservas caseras en aceite o manteca 60 días; mermelada casera 90. Si luego dice que se han comido envases, es "gastar" con ese número.`;
 Object.assign(Gemini, {
   async inventoryChanges(input) {
     const base = `Eres el asistente de cocina de una casa en España. Hoy es ${todayStr()}.
@@ -337,22 +338,26 @@ function viewInventory(v, [mode]) {
   v.innerHTML = `
     <button class="btn btn-big mic-btn" id="voz">🎤 Contar qué ha cambiado</button>
     <a class="btn btn-big ticket-btn" href="#/inventario/ticket" style="margin-top:8px">🧾 Foto del ticket de la compra</a>
-    <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Fotos nevera</a><button class="btn secondary grow" id="add">+ Añadir</button></div>
+    <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Fotos</a><button class="btn secondary grow" id="casero">🏠 Casero</button><button class="btn secondary grow" id="add">+ Añadir</button></div>
     ${al.length ? `<div class="card alert-card" style="margin-top:12px"><b>⚠ Avisos</b>${al.map((a) => `<div class="row al-row"><span class="grow small">${esc(a.txt)}</span>
       ${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">✓ Gastado</button>` : ''}</div>`).join('')}
       ${Gemini.key() ? '<button class="btn small" id="gastar" style="margin-top:8px">✨ ¿Qué cocino para gastarlo?</button>' : ''}</div>` : ''}
     <div class="inv-cols">${Object.entries(LUGARES).map(([k, label]) => {
       const items = L.filter((i) => i.lugar === k).sort((a, b) => (a.caduca || '9999').localeCompare(b.caduca || '9999') || a.nombre.localeCompare(b.nombre, 'es'));
       return `<section class="card inv-sec"><h3>${label} <span class="muted small">${items.length}</span></h3>
-        ${items.length ? `<ul class="inv">${items.map((i) => `<li data-ed="${i.id}"><div class="grow"><b>${esc(i.nombre)}</b>${i.cantidad != null ? `<span class="muted small"> · ${fmtNum(i.cantidad)} ${esc(i.unidad || '')}</span>` : ''}</div>${cadBadge(i)}
-          ${k !== 'congelador' ? `<button class="icon-btn" data-frz="${i.id}" aria-label="Congelar">❄️</button>` : `<button class="icon-btn" data-thaw="${i.id}" aria-label="Descongelar">🔥</button>`}
-          <button class="icon-btn" data-use="${i.id}" aria-label="Gastado">✓</button></li>`).join('')}</ul>` : '<p class="muted small">Vacío</p>'}
+        ${items.length ? `<ul class="inv">${items.map((i) => invRow(i, k)).join('')}</ul>` : '<p class="muted small">Vacío</p>'}
       </section>`;
     }).join('')}</div>
     ${L.length && Gemini.key() ? `<div class="stack" style="margin-top:12px"><button class="btn secondary" id="gastar2">✨ Ideas para gastar lo que hay</button><button class="btn secondary" id="rework">🔄 Reajustar el menú de la semana con el inventario</button></div>` : ''}
     <p class="muted small">Consejo: mantén pulsado el icono de la app y arrastra «Contar cambios del inventario» a la pantalla de inicio para tener el micrófono a un toque.</p>`;
   $('#voz', v).onclick = () => (location.hash = '#/inventario/voz');
   $('#add', v).onclick = () => invSheet();
+  $('#casero', v).onclick = () => caseroSheet();
+  $$('[data-one]', v).forEach((b) => b.onclick = () => {
+    const it = Shared.get('inventario', b.dataset.one), antes = { ...it };
+    it.cantidad = Math.max(0, (it.cantidad || 1) - 1); Shared.upsert('inventario', it); App.render(true);
+    toast(`${it.nombre}: ${it.cantidad === 1 ? 'queda' : 'quedan'} ${fmtNum(it.cantidad)} ${it.unidad || ''}`.trim(), { label: 'Deshacer', fn: () => { Shared.upsert('inventario', antes); App.render(true); } });
+  });
   $$('[data-ed]', v).forEach((li) => li.onclick = (e) => { if (e.target.closest('button')) return; invSheet(Shared.get('inventario', li.dataset.ed)); });
   $$('[data-frz]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.frz); it.lugar = 'congelador'; it.caduca = addDays(todayStr(), 90); Shared.upsert('inventario', it); toast(`❄️ ${it.nombre} al congelador. Ponle la fecha en la bolsa.`); App.render(true); });
   $$('[data-thaw]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.thaw); it.lugar = 'nevera'; it.caduca = addDays(todayStr(), 2); Shared.upsert('inventario', it); toast(`${it.nombre} a la nevera para descongelar (úsalo en 1-2 días)`); App.render(true); });
@@ -361,6 +366,15 @@ function viewInventory(v, [mode]) {
   $('#gastar', v) && ($('#gastar', v).onclick = gastar);
   $('#gastar2', v) && ($('#gastar2', v).onclick = gastar);
   $('#rework', v) && ($('#rework', v).onclick = () => reworkMenu());
+}
+function invRow(i, k) {
+  const frio = k !== 'congelador' ? `<button class="icon-btn" data-frz="${i.id}" aria-label="Congelar ${esc(i.nombre)}">❄️</button>` : `<button class="icon-btn" data-thaw="${i.id}" aria-label="Descongelar ${esc(i.nombre)}">🔥</button>`;
+  const usar = `<button class="icon-btn" data-use="${i.id}" aria-label="Gastado ${esc(i.nombre)}">✓</button>`;
+  const cant = i.cantidad != null ? `<span class="muted small"> · ${fmtNum(i.cantidad)} ${esc(i.unidad || '')}</span>` : '';
+  if (!i.casero) return `<li data-ed="${i.id}"><div class="grow"><b>${esc(i.nombre)}</b>${cant}</div>${cadBadge(i)}${frio}${usar}</li>`;
+  const hecho = i.hecho ? ` · hecho el ${new Date(i.hecho + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}` : '';
+  return `<li data-ed="${i.id}" class="casero"><div class="grow"><b>🏠 ${esc(i.nombre)}</b>${cant}<div class="muted small">Casero${hecho}</div>
+    <div class="cas-ctrl">${cadBadge(i)}<span class="grow"></span>${i.cantidad > 1 ? `<button class="icon-btn uno" data-one="${i.id}" aria-label="Gastar un envase de ${esc(i.nombre)}">−1</button>` : ''}${frio}${usar}</div></div></li>`;
 }
 function reworkMenu() {
   const semana = mondayOf(new Date());
@@ -395,6 +409,60 @@ function invSheet(it) {
     Shared.upsert('inventario', it); close(); App.render(true);
   };
   setTimeout(() => $('#in', box).focus(), 50);
+}
+
+/* --- Comida casera (natillas, flan, lomo de orza, sopa, crema…) en envases --- */
+// Caducidad estimada de lo hecho en casa, según lo que es y dónde se guarda (días desde hoy)
+function caducaCasero(nombre, lugar) {
+  const n = norm(nombre);
+  if (lugar === 'congelador') return addDays(todayStr(), 90);
+  if (/orza|confit|en aceite|en manteca|escabeche|conserva/.test(n)) return addDays(todayStr(), 60);
+  if (/mermelada|compota|confitura|membrillo/.test(n)) return addDays(todayStr(), lugar === 'despensa' ? 90 : 21);
+  if (/bizcocho|galleta|magdalena|pan\b|roscon|tarta|rosquilla|torrija/.test(n)) return addDays(todayStr(), lugar === 'despensa' ? 4 : 5);
+  if (lugar === 'despensa') return addDays(todayStr(), 2);
+  return addDays(todayStr(), 3); // natillas, flan, arroz con leche, sopas, cremas, guisos, salsas…
+}
+const ENVASES = ['envases', 'tarrinas', 'tuppers', 'botes', 'flaneras', 'raciones'];
+function caseroSheet(pre = {}) {
+  const it = { nombre: pre.nombre || '', cantidad: pre.cantidad || 4, unidad: pre.unidad || 'envases', lugar: pre.lugar || 'nevera', rid: pre.rid || null };
+  let cadaMano = false; // si se toca la fecha a mano, ya no se recalcula sola
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card"><h3>🏠 Comida casera</h3>
+    <label class="field"><span>¿Qué has hecho?</span><input id="cn" list="cn-recetas" value="${esc(it.nombre)}" placeholder="Natillas, flan, lomo de orza, sopa, crema…"></label>
+    <datalist id="cn-recetas">${Store.list.map((r) => `<option value="${esc(r.titulo)}">`).join('')}</datalist>
+    <div class="row cn-num"><span class="grow"><b>¿Cuántos envases?</b></span><button class="btn secondary" id="cmenos" aria-label="Uno menos">−</button><input id="cq" inputmode="numeric" value="${it.cantidad}" aria-label="Número de envases"><button class="btn secondary" id="cmas" aria-label="Uno más">+</button></div>
+    <div class="chips wrap">${ENVASES.map((u) => `<button class="chip ${it.unidad === u ? 'on' : ''}" data-u="${u}">${u}</button>`).join('')}</div>
+    <div class="seg small-seg">${Object.entries(LUGARES).map(([k, l]) => `<a href="javascript:void 0" data-lg="${k}" class="${it.lugar === k ? 'on' : ''}">${l}</a>`).join('')}</div>
+    <label class="field"><span>Se puede comer hasta</span><input id="cc" type="date"></label>
+    <p class="muted small" style="margin:0" id="cnota"></p>
+    <div class="row" style="margin-top:8px"><button class="btn secondary" id="cx">Cancelar</button><button class="btn grow" id="cok">Guardar en el inventario</button></div></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  const fecha = () => {
+    if (!cadaMano) $('#cc', box).value = caducaCasero($('#cn', box).value, it.lugar);
+    const d = Math.round((new Date($('#cc', box).value + 'T12:00:00') - new Date(todayStr() + 'T12:00:00')) / 864e5);
+    $('#cnota', box).textContent = $('#cc', box).value ? `Calculado para ${d === 1 ? '1 día' : `${d} días`} en ${LUGARES[it.lugar].replace(/^\S+\s/, '').toLowerCase()}. Cámbialo si hace falta.` : '';
+  };
+  box.onclick = (e) => { if (e.target === box) close(); };
+  $('#cn', box).oninput = fecha;
+  $('#cc', box).oninput = () => { cadaMano = true; $('#cnota', box).textContent = ''; };
+  const num = (d) => { $('#cq', box).value = Math.max(1, (parseNum($('#cq', box).value) || 0) + d); };
+  $('#cmenos', box).onclick = () => num(-1);
+  $('#cmas', box).onclick = () => num(1);
+  $$('[data-u]', box).forEach((c) => c.onclick = () => { it.unidad = c.dataset.u; $$('[data-u]', box).forEach((x) => x.classList.toggle('on', x === c)); });
+  $$('[data-lg]', box).forEach((a) => a.onclick = () => { it.lugar = a.dataset.lg; $$('[data-lg]', box).forEach((x) => x.classList.toggle('on', x === a)); fecha(); });
+  $('#cx', box).onclick = close;
+  $('#cok', box).onclick = () => {
+    const nombre = $('#cn', box).value.trim(); if (!nombre) { toast('Escribe qué has hecho'); return; }
+    const n = parseNum($('#cq', box).value); if (!(n > 0)) { toast('Pon cuántos envases'); return; }
+    const r = it.rid ? Store.get(it.rid) : Store.list.find((x) => norm(x.titulo) === norm(nombre));
+    applyChange({ accion: 'añadir', nombre, cantidad: n, unidad: it.unidad, lugar: it.lugar, caduca: $('#cc', box).value || '', casero: true, rid: r?.id });
+    close(); toast(`🏠 ${cap(nombre)}: ${fmtNum(n)} ${it.unidad} en ${LUGARES[it.lugar].replace(/^\S+\s/, '').toLowerCase()}`);
+    if (App.route === 'inventario') App.render(true);
+  };
+  fecha();
+  if (!it.nombre) setTimeout(() => $('#cn', box).focus(), 50);
 }
 
 /* --- Dictar cambios (micrófono) --- */
@@ -452,7 +520,11 @@ function applyChange(c) {
   const it = findInv(c.nombre, lugar);
   const acc = norm(c.accion);
   if (acc === 'anadir') {
-    const same = it && (!lugar || it.lugar === lugar) ? it : null;
+    if (c.casero === true || c.casero === 'true') {
+      const nuevo = Shared.upsert('inventario', { id: uid(), nombre: cap(c.nombre), cantidad: c.cantidad ?? null, unidad: c.unidad || 'envases', lugar: lugar || 'nevera', caduca: c.caduca || caducaCasero(c.nombre, lugar || 'nevera'), casero: true, hecho: todayStr(), ...(c.rid ? { rid: c.rid } : {}) });
+      return { id: nuevo.id, antes: null };
+    }
+    const same = it && (!lugar || it.lugar === lugar) && !it.casero ? it : null;
     const b1 = same && toBase(same.cantidad, same.unidad, same.nombre), b2 = toBase(c.cantidad, c.unidad, c.nombre);
     if (same && b1 && b2 && b1.base === b2.base) {
       const antes = { ...same };
@@ -480,7 +552,7 @@ function cambiosHTML(cambios, key = (k) => k) {
   return `<ul class="cambios">${cambios.map((c, k) => {
     const a = norm(c.accion), extra = [c.lugar, c.caduca && 'caduca el ' + fecha(c.caduca)].filter(Boolean).join(' · ');
     return `<li class="${a === 'anadir' ? 'add' : ['quitar', 'gastar'].includes(a) ? 'del' : 'mod'}"><label><input type="checkbox" data-c="${key(k)}" checked><i>${INV_ICO[c.accion] || '•'}</i>
-      <span>${esc(cap(c.accion))}: <b>${esc(c.nombre)}</b>${c.cantidad != null ? ` ${esc(fmtNum(c.cantidad))} ${esc(c.unidad || '')}` : ''}${extra ? ` <small>(${esc(extra)})</small>` : ''}</span></label></li>`;
+      <span>${esc(cap(c.accion))}: <b>${c.casero === true || c.casero === 'true' ? '🏠 ' : ''}${esc(c.nombre)}</b>${c.cantidad != null ? ` ${esc(fmtNum(c.cantidad))} ${esc(c.unidad || '')}` : ''}${extra ? ` <small>(${esc(extra)})</small>` : ''}</span></label></li>`;
   }).join('')}</ul>`;
 }
 function viewInvChanges(v) {

@@ -491,3 +491,11 @@ details.adv h3 { margin-top: 8px; font-size: 16px; }
 .sel-actions { z-index: 5; }
 .sel-actions .btn { box-shadow: var(--shadow); }
 .week-seg { background: var(--accent-soft); margin-bottom: 4px; }
+
+/* Comida casera */
+.cn-num { align-items: center; gap: 8px; }
+.cn-num input { width: 64px; text-align: center; font-size: 18px; font-weight: 700; }
+.cn-num .btn { min-width: 44px; font-size: 20px; padding: 6px 12px; }
+.icon-btn.uno { font-weight: 700; font-size: 15px; width: auto; padding: 0 8px; }
+.inv li.casero { align-items: flex-start; }
+.inv li.casero .cas-ctrl { display: flex; align-items: center; gap: 6px; margin-top: 6px; }

@@ -78,17 +78,19 @@ Hoy es ${diaDe(hoy)} ${todayStr()}. Próximos días: ${proximos}.
 ${inventarioTexto()}
 Recetario (id y título): ${JSON.stringify(Store.list.map((r) => ({ id: r.id, titulo: r.titulo })))}
 Menú apuntado: ${menus || 'ninguno'}.
+Nivel de «saludable» del menú ahora: ${nivelActual()} sobre 5 (1 = lo que más les gusta, 5 = muy saludable).
 Eventos próximos: ${JSON.stringify(eventos)}.
 ${rc ? `En casa se comen unas ${fmtNum(rc)} raciones por comida.` : ''}
 Devuelve SOLO JSON:
 {"dicho": "lo que ha dicho la persona, tal cual", "resumen": "frase corta con lo que vas a hacer", "acciones": [ACCION, ...]}
 Cada ACCION es uno de estos objetos. Pon una acción por cada cosa que pida, en el mismo orden:
-- {"tipo": "inventario", "cambios": [{"accion": "añadir|gastar|quitar|congelar|descongelar|ajustar", "nombre": "...", "cantidad": número o null, "unidad": "g|kg|ml|l|ud|paquete|bote|...", "lugar": "nevera|congelador|despensa", "caduca": "AAAA-MM-DD o null"}]}: lo que ha comprado, gastado, tirado, congelado o descongelado. Junta todos los cambios del inventario en una sola acción.
+- {"tipo": "inventario", "cambios": [{"accion": "añadir|gastar|quitar|congelar|descongelar|ajustar", "nombre": "...", "cantidad": número o null, "unidad": "g|kg|ml|l|ud|paquete|bote|...", "lugar": "nevera|congelador|despensa", "caduca": "AAAA-MM-DD o null", "casero": true si es comida hecha en casa}]}: lo que ha comprado, gastado, tirado, congelado o descongelado, y la comida casera que ha hecho (natillas, flan, sopa… con el número de envases). Junta todos los cambios del inventario en una sola acción.
 - {"tipo": "receta_nueva", "texto": "..."}: quiere crear una receta nueva. En "texto" copia TODO lo que cuente de la receta (ingredientes, cantidades, pasos, tiempos, raciones) sin resumir; si solo dice el plato, pon el nombre y para cuántos.
 - {"tipo": "receta_cambiar", "id": "id del recetario", "cambio": "qué hay que cambiar, concreto (cantidades, tiempos, ingredientes, pasos…)"}
 - {"tipo": "receta_abrir", "id": "id del recetario", "raciones": número o null, "cocinar": true o false}: ver una receta o ponerse a cocinarla (cocinar = true si quiere empezar ya), por ejemplo para más personas.
 - {"tipo": "menu_plato", "fecha": "AAAA-MM-DD", "comida": "comida" o "cena", "titulo": "nombre del plato", "id": "id del recetario o null"}: poner o cambiar un plato concreto del menú.
 - {"tipo": "menu_generar", "semana": "AAAA-MM-DD del lunes de esa semana", "dos_semanas": true o false, "peticiones": "lo que pida o vacío"}: hacer o rehacer el menú. Si no dice de qué semana, o pide esta y la siguiente, pon el lunes de esta semana y "dos_semanas": true; si pide una semana concreta, "dos_semanas": false.
+- {"tipo": "menu_salud", "cambio": "mas" | "menos" | null, "nivel": número de 1 a 5 o null, "rehacer": true o false}: quiere que la comida de casa (el menú) sea más saludable o más a su gusto (menos saludable). "nivel" solo si dice uno concreto («un 4», «lo más sano posible» = 5, «lo que más les guste» = 1); si no, "cambio". "rehacer": true salvo que diga que es para más adelante.
 - {"tipo": "compra", "productos": ["leche", "2 kg de naranjas"]}: añadir cosas a la lista de la compra.
 - {"tipo": "temporizador", "segundos": número, "etiqueta": "para qué es"}
 - {"tipo": "evento", "id": "id si es un evento de la lista o null", "nombre": "...", "fecha": "AAAA-MM-DD o null", "personas": número o null, "recetas": [{"id": "id del recetario", "raciones": número o null}]}: preparar una comida especial (cumpleaños, Navidad, amigos…).
@@ -112,6 +114,8 @@ Object.assign(RUNNERS, {
   const abrir = (j) => { ls.set('voz_res', { id: j.id, texto: j.input.texto || j.result?.dicho || '', res: j.result }); Jobs.remove(j.id); go('#/voz/resultado'); };
   Object.assign(JOB_OPENERS, { asistente: abrir, asistente_voz: abrir });
 }
+
+function nivelActual() { return Shared.get('menus', 'm' + mondayOf(new Date()))?.nivel ?? Shared.data.salud.nivel ?? 3; }
 
 /* ---------- Pantalla para hablar ---------- */
 function viewVoice(v, [mode]) {
@@ -183,6 +187,15 @@ function vozNorm(a) {
       o.semana = mondayOf(fechaOk(a.semana) ? new Date(a.semana + 'T12:00:00') : new Date()); o.peticiones = String(a.peticiones || '').trim();
       o.dos = a.dos_semanas === true || a.dos_semanas === 'true';
       return o;
+    case 'menu_salud': {
+      const ahora = nivelActual();
+      const n = parseNum(a.nivel);
+      o.antes = ahora;
+      o.nivel = n >= 1 && n <= 5 ? Math.round(n * 2) / 2 : Math.min(5, Math.max(1, ahora + (/menos/i.test(a.cambio || '') ? -1 : 1)));
+      o.rehacer = a.rehacer !== false && a.rehacer !== 'false';
+      if (o.nivel === ahora) o.err = o.nivel >= 5 ? 'Ya está en lo más saludable.' : o.nivel <= 1 ? 'Ya está en lo que más les gusta.' : 'Ya está en ese nivel.';
+      return o;
+    }
     case 'compra':
       o.productos = (Array.isArray(a.productos) ? a.productos : []).map((x) => String(x || '').trim()).filter(Boolean);
       return o.productos.length ? o : null;
@@ -235,6 +248,16 @@ function vozCard(a, n) {
       h = head('📅', a.dos ? `Menú de dos semanas (desde el ${esc(dia(a.semana))})` : `Menú de la semana del ${esc(dia(a.semana))}`);
       const ya = [a.semana, ...(a.dos ? [addDays(a.semana, 7)] : [])].some((w) => Shared.get('menus', 'm' + w));
       body = `<p class="small" style="margin:0">${ya ? 'Rehacer' : 'Preparar'} el menú de ${a.dos ? 'esa semana y la siguiente' : 'esa semana'}${a.peticiones ? `: ${esc(a.peticiones)}` : ''}.</p><p class="muted small" style="margin:6px 0 0">Tarda un poco; te aviso al terminar.</p>`;
+      break;
+    }
+    case 'menu_salud': {
+      const mas = a.nivel > a.antes;
+      h = head(mas ? '🥦' : '😋', mas ? 'Comida más saludable' : 'Comida más a su gusto');
+      const hay = [mondayOf(new Date()), addDays(mondayOf(new Date()), 7)].some((w) => Shared.get('menus', 'm' + w));
+      const sal = Shared.data.salud;
+      body = a.err ? '' : `<p class="small" style="margin:0">Nivel ${fmtNum(a.antes)} ${stars(a.antes)} → ${fmtNum(a.nivel)} ${stars(a.nivel)}</p>
+        <p class="small muted" style="margin:6px 0 0">${esc(cap(nivelTexto(a.nivel)))}</p>
+        <p class="small" style="margin:6px 0 0">${a.rehacer && hay ? 'Rehago el menú desde hoy y el de la semana que viene.' : a.rehacer ? 'Preparo el menú de esta semana y la siguiente con este nivel.' : 'Lo guardo para los próximos menús.'}${!mas && sal.auto ? ' Y dejo de subir medio punto cada semana.' : ''}</p>`;
       break;
     }
     case 'compra':
@@ -344,6 +367,19 @@ function viewVoiceResult(v) {
             if (a.dos) Jobs.start('menu2', lbl, { jobKey: uid(), semanas: [a.semana, addDays(a.semana, 7)], niveles: [niv, sal.auto ? Math.min(sal.objetivo || 4.5, niv + 0.5) : niv], extra: a.peticiones });
             else Jobs.start('menu', lbl, { semana: a.semana, nivel: niv, extra: a.peticiones });
             hechos.push(`📅 Preparando el ${lbl.toLowerCase()}: te aviso al terminar`); App.menuWeek = a.semana; links.set('#/planes/menu', 'Ver el menú');
+            break;
+          }
+          case 'menu_salud': {
+            const sal = Shared.data.salud, mas = a.nivel > a.antes;
+            sal.nivel = a.nivel;
+            if (!mas) sal.auto = false; // si pide menos saludable, que no vuelva a subir solo
+            Shared.data.saludMod = nowISO(); Shared.touch();
+            if (a.rehacer) {
+              const hoyW = mondayOf(new Date()), sube = sal.auto ? Math.min(sal.objetivo || 4.5, a.nivel + 0.5) : a.nivel;
+              Jobs.start('menu2', mas ? 'Menú más saludable' : 'Menú más a su gusto', { jobKey: uid(), semanas: [hoyW, addDays(hoyW, 7)], niveles: [a.nivel, Math.max(a.nivel, sube)], extra: '' });
+              App.menuWeek = hoyW; links.set('#/planes/menu', 'Ver el menú');
+            }
+            hechos.push(`${mas ? '🥦 Más saludable' : '😋 Más a su gusto'}: nivel ${fmtNum(a.antes)} → ${fmtNum(a.nivel)}${a.rehacer ? '; rehaciendo el menú, te aviso al terminar' : ''}`);
             break;
           }
           case 'compra': {

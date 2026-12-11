@@ -93,11 +93,14 @@ Devuelve SOLO JSON: {"asignaciones": [{"id": "...", "categoria": "..."}]}`;
     return this.call([{ text: prompt }], { timeout: 90000 });
   },
   async menu({ semana, nivel, extra }) {
+    nivel = Math.min(5, Math.max(1, +nivel || 3));
     const pasados = Shared.list('menus').filter((m) => m.semana < semana).sort((a, b) => b.semana.localeCompare(a.semana)).slice(0, 3);
     const opiniones = pasados.flatMap((m) => m.dias.flatMap((d) => ['comida', 'cena'].map((k) => d[k]).filter((c) => c && c.voto).map((c) => `${c.titulo}: ${c.voto === 1 ? 'les gustó' : 'no les gustó'}`)));
     const prompt = `Eres nutricionista infantil y cocinero de casa en España. Diseña el menú de comidas y cenas de 7 días (lunes a domingo, semana del ${semana}) para esta familia.
 ${familiaTexto()}
 Nivel de "saludable" pedido: ${nivel} sobre 5 (1 = lo que más les gusta aunque sea poco sano, 5 = muy saludable aunque les guste menos).
+Qué significa este nivel para los 14 platos de la semana: ${nivelTexto(nivel)}
+Cúmplelo de verdad y puntúa cada plato con honestidad en "salud" (1 = comida rápida, frita o precocinada; 3 = comida casera normal; 5 = verdura, legumbre o pescado hechos de forma muy sana): la media debe quedar en ${nivel} (más o menos medio punto).
 El objetivo es cambiar poco a poco los hábitos del hogar hacia una dieta más sana sin que los niños lo rechacen: mezcla platos que les encantan con versiones más sanas (ej. hamburguesa casera de ternera con pan integral y ensalada en vez de comida rápida), introduce verdura, legumbre y pescado de forma gradual y escondida si hace falta, y mantén algún capricho controlado.
 Usa recetas del recetario cuando encajen (indica su id) y propone otras cuando no.
 ${opiniones.length ? 'Opiniones de semanas anteriores: ' + opiniones.join('; ') + '.' : ''}
@@ -107,13 +110,54 @@ Para cada plato puntúa "salud" (1-5) y "gusto" de los niños (1-5) y da un "tru
 Devuelve SOLO JSON:
 {"resumen": "2 frases sobre el enfoque de esta semana y el pequeño paso hacia lo saludable",
  "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "...", "descongelar": ""}, "cena": {...}}]}`;
-    return this.call([{ text: prompt }], { timeout: 120000 });
+    const res = await this.call([{ text: prompt }], { timeout: 120000 });
+    // si el menú no encaja con el nivel pedido, se le pide una vez que lo corrija
+    const fallos = revisarNivel(res, nivel);
+    if (!fallos.length) return res;
+    try {
+      const res2 = await this.call([{ text: `${prompt}\n\nREVISIÓN: un primer menú no cumplía el nivel ${nivel}: ${fallos.join('; ')}. Corrígelo cambiando los platos que haga falta y devuelve el menú completo.` }], { timeout: 120000 });
+      return revisarNivel(res2, nivel).length <= fallos.length ? res2 : res;
+    } catch (e) { if (e.cancelled) throw e; return res; }
   },
   async recipeFromIdea(titulo, raciones, truco) {
     return this.fromText(`Escribe una receta casera completa de "${titulo}" para ${raciones || 4} raciones${truco ? `, teniendo en cuenta: ${truco}` : ''}. Pensada para una familia con niños.`);
   },
 });
 
+// Qué es cada nivel de «saludable» del menú, en hechos concretos de una semana (14 platos)
+const NIVELES_SALUD = {
+  1: 'lo que más les gusta: sus platos favoritos casi siempre; pizza, hamburguesa, nuggets, fritos o pasta con nata hasta 4-5 veces; verdura solo escondida o de acompañamiento suave; legumbre y pescado 1 vez cada uno como mucho.',
+  2: 'sobre todo a su gusto: favoritos la mayoría de días y unos 3 caprichos (mejor caseros); verdura en 1 de cada 3 platos, escondida en salsas, cremas o rebozados; legumbre 1-2 veces y pescado 1-2.',
+  3: 'equilibrado: legumbre 2 veces y pescado 2 en la semana, verdura en la mitad de los platos, fritos o caprichos solo 1-2 veces y caseros, cenas más ligeras que las comidas.',
+  4: 'saludable: legumbre 2-3 veces, pescado 3 (alguno azul), verdura u hortaliza en casi todas las comidas y cenas, integrales cuando se pueda, fritos como mucho 1 vez y nada precocinado; los favoritos en versión sana (hamburguesa casera con ensalada, pizza casera de verduras).',
+  5: 'muy saludable, mediterráneo: verdura en todas las comidas y cenas, legumbre 3 veces, pescado 3-4 (2 azul), carne roja como mucho 1 vez, nada de fritos, precocinados ni azúcar añadido, integrales siempre; horno, plancha, vapor o guiso; algún plato que les guste en versión muy sana.',
+};
+function nivelTexto(n) {
+  const lo = Math.floor(n), hi = Math.ceil(n);
+  return lo === hi ? NIVELES_SALUD[lo] : `a medio camino entre «${NIVELES_SALUD[lo]}» y «${NIVELES_SALUD[hi]}»`;
+}
+// Comprueba con los títulos de los platos si el menú cumple el nivel; devuelve lo que falla
+const RE_LEGUMBRE = /lenteja|garbanzo|alubia|judion|fabada|potaje|hummus|\bhabas\b|soja/;
+const RE_PESCADO = /pescado|merluza|bacalao|salmon|atun|sardina|boqueron|caballa|dorada|lubina|rape|gallo|lenguado|trucha|emperador|calamar|sepia|pulpo|gamba|langostino|mejillon|almeja|marisco/;
+const RE_VERDURA = /verdura|ensalada|crema de|pure de|pisto|menestra|espinaca|acelga|brocoli|coliflor|calabac|berenjena|judias verdes|alcachofa|puerro|calabaza|champinon|seta|esparrago|gazpacho|salmorejo|hortaliza|wok|escalivada|ratatouille|parrillada/;
+const RE_FRITO = /(?<!so)frit|rebozad|nugget|precocinad|fingers|san jacobo|empanadill|churro|kebab|perrito|alitas/;
+const RE_CAPRICHO = /pizza|hamburguesa|nugget|(?<!so)frit|rebozad|perrito|kebab|lasana|canelon|carbonara|nata|bocadillo|sandwich|croqueta|empanad|tacos|nachos|alitas|san jacobo/;
+function revisarNivel(res, nivel) {
+  const platos = (res?.dias || []).flatMap((d) => [d?.comida, d?.cena]).filter((c) => c && c.titulo).map((c) => norm(c.titulo));
+  if (platos.length < 10) return [];
+  const n = (re) => platos.filter((t) => re.test(t)).length;
+  const leg = n(RE_LEGUMBRE), pes = n(RE_PESCADO), ver = n(RE_VERDURA), fri = n(RE_FRITO), cap = n(RE_CAPRICHO);
+  const k = Math.round(nivel), mal = [];
+  const min = (que, hay, m) => { if (hay < m) mal.push(`${que}: hay ${hay} y deberían ser al menos ${m}`); };
+  const max = (que, hay, m) => { if (hay > m) mal.push(`${que}: hay ${hay} y deberían ser como mucho ${m}`); };
+  if (k >= 3) { min('platos de legumbre', leg, k >= 5 ? 3 : 2); min('platos de pescado', pes, k >= 4 ? 3 : 2); max('fritos o precocinados', fri, k >= 5 ? 0 : k === 4 ? 1 : 2); }
+  if (k >= 4) min('platos con verdura u hortaliza', ver, k >= 5 ? 10 : 7);
+  if (k <= 2) min('caprichos que les encantan (pizza, hamburguesa, fritos, pasta con nata…)', cap, k === 1 ? 4 : 2);
+  const sal = (res?.dias || []).flatMap((d) => [d?.comida, d?.cena]).map((c) => +c?.salud).filter((x) => x > 0);
+  const media = sal.length ? sal.reduce((a, b) => a + b, 0) / sal.length : null;
+  if (media != null && Math.abs(media - nivel) > 0.75) mal.push(`la salud media de los platos es ${media.toFixed(1)} y se pidió ${nivel}`);
+  return mal;
+}
 function familiaTexto() {
   const fam = Shared.list('familia');
   if (!fam.length) return '';
@@ -353,7 +397,10 @@ function saveMenu(input, res) {
   // lo que ya ha pasado esta semana se queda como estaba (o vacío si no había menú)
   m.dias.forEach((d, i) => { if (d.fecha < todayStr()) { const o = prevM?.dias?.[i]; d.comida = o?.comida || null; d.cena = o?.cena || null; } });
   Shared.upsert('menus', m);
-  const s = Shared.data.salud; s.nivel = input.nivel; Shared.data.saludMod = nowISO(); Shared.touch();
+  // la preferencia de «saludable» es la de la semana en curso (la siguiente puede llevar medio punto más)
+  const hoyW = mondayOf(new Date());
+  if (input.semana <= hoyW || !Shared.get('menus', 'm' + hoyW)) { const s = Shared.data.salud; s.nivel = input.nivel; Shared.data.saludMod = nowISO(); }
+  Shared.touch();
 }
 const DIAS_SEMANA = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 // Menú de varias semanas seguidas (esta y la siguiente), una detrás de otra para no repetir platos.
@@ -375,7 +422,7 @@ function viewMenu(v) {
   const sal = Shared.data.salud;
   const prev = Shared.get('menus', 'm' + addDays(semana, -7));
   const sugerido = Math.min(sal.objetivo || 4.5, Math.round(((prev ? prev.nivel : sal.nivel) + (sal.auto && prev ? 0.5 : 0)) * 2) / 2);
-  let nivel = m ? m.nivel : sugerido;
+  let nivel = App.nivelMenu?.[semana] ?? (m ? m.nivel : sugerido);
   const fmtW = (s) => new Date(s + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
   const running = Jobs.list.find((j) => j.estado === 'trabajando' && ((j.tipo === 'menu' && j.input.semana === semana) || (j.tipo === 'menu2' && j.input.semanas.includes(semana))));
   // esta semana y la siguiente se preparan juntas: el botón hace las que falten
@@ -393,7 +440,9 @@ function viewMenu(v) {
     <div class="card stack">
       <div><div class="row"><b class="grow">¿Más saludable o más a su gusto?</b><span>${stars(nivel)}</span></div>
         <input type="range" id="lvl" min="1" max="5" step="0.5" value="${nivel}" style="width:100%;margin-top:6px">
-        <div class="row small muted"><span class="grow">😋 Lo que más les gusta</span><span>🥦 Muy saludable</span></div></div>
+        <div class="row small muted"><span class="grow">😋 Lo que más les gusta</span><span>🥦 Muy saludable</span></div>
+        <p class="small muted nivel-txt" id="nivel-txt" style="margin:6px 0 0">${esc(cap(nivelTexto(nivel)))}</p>
+        <div id="aplicar"></div></div>
       <label class="row small" style="gap:8px"><input type="checkbox" id="auto" ${sal.auto ? 'checked' : ''}> Subir medio punto de salud cada semana (hasta ${sal.objetivo || 4.5} ★) para cambiar el hábito poco a poco</label>
       <input id="extra" placeholder="Peticiones (opcional): poco tiempo el martes, cena ligera…">
       <a class="small" href="#/ajustes" style="color:var(--muted)">🍲 Costumbres: ${esc((Shared.cfg ? Shared.cfg().patrones : []).join(' · ') || 'ninguna')} <u>editar</u></a>
@@ -419,7 +468,32 @@ function viewMenu(v) {
   $$('[data-w]', v).forEach((a) => a.onclick = () => { App.menuWeek = a.dataset.w; App.render(true); });
   $('#pw', v).onclick = () => { App.menuWeek = addDays(semana, -7); App.render(true); };
   $('#nw', v).onclick = () => { App.menuWeek = addDays(semana, 7); App.render(true); };
-  $('#lvl', v).oninput = (e) => { nivel = +e.target.value; e.target.previousElementSibling.querySelector('span:last-child').innerHTML = stars(nivel); };
+  // al mover el control: se ve qué significa, se guarda como preferencia y se puede aplicar al menú ya hecho
+  const pintaAplicar = () => {
+    const box = $('#aplicar', v); if (!box) return;
+    const otra = semana === hoyW ? ' y la semana que viene' : '';
+    box.innerHTML = m && !running && nivel !== m.nivel ? `<button class="btn" id="aplicar-btn" style="width:100%;margin-top:8px">🔄 Aplicar el nivel ${fmtNum(nivel)} al menú: ${semana === hoyW ? 'desde hoy' : 'esta semana'}${otra}</button>` : '';
+    $('#aplicar-btn', v) && ($('#aplicar-btn', v).onclick = () => {
+      if (!Gemini.key()) return (location.hash = '#/ajustes');
+      const ws = semana === hoyW ? [hoyW, sigW] : [semana];
+      const sube = sal.auto ? Math.min(sal.objetivo || 4.5, nivel + 0.5) : nivel;
+      Jobs.start('menu2', nivel > m.nivel ? 'Menú más saludable' : 'Menú más a su gusto', { jobKey: uid(), semanas: ws, niveles: ws.map((w, i) => (i ? Math.max(nivel, sube) : nivel)), extra: $('#extra', v).value.trim() });
+      App.nivelMenu = { ...App.nivelMenu, [semana]: undefined };
+      toast(nivel > m.nivel ? 'Rehaciendo el menú más saludable… te aviso al terminar' : 'Rehaciendo el menú más a su gusto… te aviso al terminar');
+      App.render(true);
+    });
+  };
+  $('#lvl', v).oninput = (e) => {
+    nivel = +e.target.value;
+    e.target.previousElementSibling.querySelector('span:last-child').innerHTML = stars(nivel);
+    $('#nivel-txt', v).textContent = cap(nivelTexto(nivel));
+  };
+  $('#lvl', v).onchange = () => {
+    App.nivelMenu = { ...App.nivelMenu, [semana]: nivel };
+    sal.nivel = nivel; Shared.data.saludMod = nowISO(); Shared.touch(); // preferencia para los próximos menús
+    pintaAplicar();
+  };
+  pintaAplicar();
   $('#auto', v).onchange = (e) => { sal.auto = e.target.checked; Shared.data.saludMod = nowISO(); Shared.touch(); };
   const genW = (w) => {
     if (!Gemini.key()) return (location.hash = '#/ajustes');

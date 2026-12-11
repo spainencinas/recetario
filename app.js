@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -1551,6 +1551,7 @@ function viewCook(v) {
       ${!r.probada ? `<p class="muted">¿La marcamos como probada?</p><button class="btn ok btn-big" id="mark">${ICON.check} Marcar como probada</button>` : '<p class="muted">Que aproveche.</p>'}
       <a class="btn secondary" style="width:100%;margin-top:10px" href="#/valorar/${r.id}">⭐ ¿Qué tal ha salido?</a>
       <button class="btn secondary" id="consume" style="width:100%;margin-top:10px">🧺 Descontar ingredientes del inventario</button>
+      <button class="btn secondary" id="guardar-casero" style="width:100%;margin-top:10px">🏠 Guardar en el inventario lo que has hecho</button>
       <div style="margin-top:14px"><b class="small">¿Cuánta comida hubo?</b>
         <div class="row" style="justify-content:center;margin-top:6px"><button class="btn small secondary" data-cal="up">Faltó</button><button class="btn small secondary" data-cal="0">Justo</button><button class="btn small secondary" data-cal="down">Sobró</button></div></div></div>
       <div class="cook-nav"><button class="btn secondary" id="prev">Atrás</button><button class="btn btn-big" id="close">Cerrar receta</button></div>`;
@@ -1611,6 +1612,7 @@ function viewCook(v) {
     Cook.close(Cook.active); App.render();
   });
   $('#consume', v) && ($('#consume', v).onclick = () => consumeRecipe(r, s.factor));
+  $('#guardar-casero', v) && ($('#guardar-casero', v).onclick = () => caseroSheet({ nombre: r.titulo, cantidad: Math.max(1, Math.round(r.raciones * s.factor)), unidad: 'raciones', rid: r.id }));
   $$('[data-cal]', v).forEach((b) => b.onclick = () => { calibrate(b.dataset.cal); $$('[data-cal]', v).forEach((x) => (x.disabled = true)); });
   $('#mark', v) && ($('#mark', v).onclick = async () => { r.probada = true; await Store.save(r); toast('Marcada como probada'); Cook.close(Cook.active); App.render(); });
   $$('[data-chk]', v).forEach((li) => li.onclick = () => {
