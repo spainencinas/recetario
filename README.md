@@ -25,7 +25,7 @@ App para el móvil y la tableta (Android y iPhone) con las recetas de casa.
 - **Google Home:** «Ok Google, añade una tarea: berenjenas al frigorífico» (o «hemos gastado la leche», «apunta tomates en la lista de la compra»). El Recetario recoge la tarea de Google Tasks al abrirse y cada pocos minutos, cambia el inventario o la compra y la marca como hecha; los recordatorios normales no se tocan y todo se puede deshacer. Se conecta una vez en Ajustes → Google Home.
 - **Lista de la compra → inventario:** «Seleccionar varios» para eliminar o añadir al inventario varios artículos a la vez, y «Añadir lo comprado al inventario». Se colocan solos en nevera, congelador o despensa (con la IA, o con un cálculo propio si no hay clave) y salen de la lista; «Deshacer todo» los devuelve.
 - **Tandas:** si se piden muchas raciones y no caben de una vez, la receta se reparte en tandas de Thermomix (una detrás de otra) o en varias ollas de tamaño normal de casa. La capacidad se calcula con los ingredientes y se puede corregir en cada receta. El modelo de Thermomix y las ollas de casa se configuran en Ajustes.
-- **Al abrir la app** sale 1 segundo la olla del icono (sin el fondo verde).
+- **Al abrir la app** sale 2 segundos el cocinero (el mismo de «Cocinando»).
 - **Pantalla ajustada al móvil:** nada la ensancha ni la hace deslizarse de lado; los avisos ponen los botones debajo cuando el texto no cabe.
 - **Dictado en Android:** escucha frase a frase para que no se repitan trozos («hemos hemos hecho…»).
 - Todo se guarda en OneDrive (Documentos IA › Recetario) y se comparte con la familia: con una **invitación** (enlace o QR) otro móvil queda conectado entrando solo con Microsoft.

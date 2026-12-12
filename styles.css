@@ -603,10 +603,10 @@ body.vozpop-on .fab-mic { display: none; }
 #view > .bienvenida { margin-bottom: 12px; }
 .bienvenida .row { justify-content: space-between; }
 
-/* Bienvenida: la olla del icono, sin el fondo verde, 1 segundo al abrir la app.
-   La quita app.js; si algo fallara, se va sola a los 2,5 s. */
-#splash { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: var(--bg); animation: splash-fuera .35s ease 2.5s forwards; }
-#splash img { width: min(46vw, 210px); height: auto; filter: drop-shadow(0 8px 12px rgba(90, 70, 40, .16)); animation: splash-olla .55s cubic-bezier(.2, .9, .3, 1.25) both; }
+/* Bienvenida: el cocinero (el mismo de «Cocinando»), 2 segundos al abrir la app.
+   La quita app.js; si algo fallara, se va sola a los 3,5 s. */
+#splash { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: var(--bg); animation: splash-fuera .35s ease 3.5s forwards; }
+#splash img { width: min(56vw, 230px); height: auto; aspect-ratio: 1; border-radius: 50%; background: var(--accent-soft); animation: splash-olla .55s cubic-bezier(.2, .9, .3, 1.25) both; }
 #splash.fuera { animation: splash-fuera .35s ease forwards; pointer-events: none; }
 @keyframes splash-olla { from { transform: scale(.8); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes splash-fuera { to { opacity: 0; visibility: hidden; } }
