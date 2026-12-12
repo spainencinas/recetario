@@ -24,6 +24,7 @@ Shared.data.cfg = Object.assign({
   patrones: [PATRONES_SUGERIDOS[0]], ajusteRaciones: 1,
   thermomix: 2.2, ollas: OLLAS_DEF.slice(), // litros: vaso de la Thermomix (0 = no hay) y ollas de casa
   creatividad: 2, // menú: 1 = solo con lo que hay en casa … 5 = muy creativo (pide comprar)
+  sinCocinar: [], // días en los que no se cocina: [{ dia: 'miércoles', comidas: ['comida', 'cena'], plan: 'descongelar un táper' }]
 }, Shared.data.cfg || {});
 Shared.data.inventario = Shared.data.inventario || [];
 Shared.cfg = function () { return this.data.cfg; };
@@ -47,7 +48,7 @@ function inventarioTexto() {
   if (!L.length) return 'Inventario: no lo tienen apuntado.';
   return 'Inventario de casa: ' + L.map((i) => {
     const d = daysLeft(i);
-    return `${i.nombre}${i.cantidad != null ? ` (${fmtNum(i.cantidad)} ${i.unidad || ''})`.replace(' )', ')') : ''} [${i.lugar}${i.casero ? ', casero' : ''}${d != null ? (d < 0 ? ', caducado' : `, caduca en ${d} días`) : ''}]`;
+    return `${i.nombre}${i.cantidad != null ? ` (${fmtNum(i.cantidad)} ${i.unidad || ''})`.replace(' )', ')') : ''}${parseNum(i.piezas) > 0 ? ` (${fmtPiezas(i, parseNum(i.piezas))})` : ''} [${i.lugar}${i.casero ? ', casero' : ''}${d != null ? (d < 0 ? ', caducado' : `, caduca en ${d} días`) : ''}]`;
   }).join('; ') + '.';
 }
 
@@ -144,6 +145,15 @@ function quitarAusencia(o) {
 function ausenciasQueCoinciden(o) {
   return Shared.list('ausencias').filter((a) => a.desde <= o.hasta && o.desde <= (a.hasta || a.desde) && (o.todos || a.todos || (a.quien || []).some((id) => o.quien.includes(id)))
     && (!o.comidas?.length || o.comidas.some((k) => (a.comidas || COMIDAS).includes(k))));
+}
+const diaPlural = (d) => (d === 'sábado' ? 'sábados' : d === 'domingo' ? 'domingos' : d);
+const sinCocinarDe = (fecha) => (Shared.cfg().sinCocinar || []).find((x) => x.dia === DIAS_SEMANA[(new Date(fecha + 'T12:00:00').getDay() + 6) % 7].toLowerCase());
+// Días en los que no se cocina: el menú pone un táper de comida casera del congelador
+function sinCocinarTexto() {
+  const xs = Shared.cfg().sinCocinar || [];
+  if (!xs.length) return '';
+  const tapers = [...new Set(inv().filter((i) => i.lugar === 'congelador' && i.casero).map((i) => i.nombre))];
+  return `Días en los que no se cocina: ${xs.map((x) => `los ${diaPlural(x.dia)}${x.comidas?.length === 1 ? ` (solo la ${x.comidas[0]})` : ''}: ${x.plan}`).join('; ')}. Esos días pon en esa comida un táper de comida casera del congelador${tapers.length ? ` (hay: ${tapers.join(', ')})` : ''}, con un título como «Táper de sopa de cocido», en "descongelar" ese táper (se saca la noche antes) y "falta" vacío; si no hay táperes, algo que no haya que cocinar (sobras, ensalada, embutido).`;
 }
 // Para la IA del menú: quién come cada comida de esa semana
 function quienComeTexto(semana) {
@@ -356,13 +366,14 @@ function buildShopping(recs) {
 }
 
 /* ---------------- Gemini: casa ---------------- */
-const CAMBIOS_REGLAS = `Devuelve SOLO JSON: {"cambios": [{"accion": "añadir|gastar|quitar|congelar|descongelar|ajustar", "nombre": "...", "cantidad": número o null, "unidad": "g|kg|ml|l|ud|paquete|bote|...", "lugar": "nevera|congelador|despensa", "caduca": "AAAA-MM-DD o null", "casero": false}], "resumen": "frase corta de lo que has entendido"}
+const CAMBIOS_REGLAS = `Devuelve SOLO JSON: {"cambios": [{"accion": "añadir|gastar|quitar|congelar|descongelar|ajustar", "nombre": "...", "cantidad": número o null, "unidad": "g|kg|ml|l|ud|paquete|bote|...", "lugar": "nevera|congelador|despensa", "caduca": "AAAA-MM-DD o null", "casero": false, "piezas": número o null}], "resumen": "frase corta de lo que has entendido"}
 Reglas:
 - Si se refiere a algo que ya está en el inventario, usa exactamente ese nombre.
 - "añadir": lo que se ha comprado o traído. Estima una caducidad razonable desde hoy: carne y pescado frescos 2-3 días, verdura 5-7, fruta 5-10, leche abierta 4, yogures 15, huevos 20, congelado 90 días, despensa sin fecha salvo que la digan.
 - "gastar": se ha usado una parte (pon la cantidad usada) o todo (cantidad null).
 - "quitar": se ha tirado o ya no queda.
-- "congelar" / "descongelar": cambia de sitio.
+- "congelar" / "descongelar": cambia de sitio. Si dice cuánto («he sacado 500 g de salmón»), pon esa cantidad.
+- Piezas: el pescado y la carne se compran a peso pero se usan por piezas. Si cuenta piezas («media lubina», «3 de salmón», «4 croquetas», «2 pechugas»), pon "piezas" con ese número (media = 0.5) y deja "cantidad" a null; vale para "descongelar", "congelar" y "gastar". Al "añadir" pescado o carne, si se sabe cuántas piezas son (2 lubinas, 6 rodajas de salmón, una bolsa de 20 croquetas), pon también "piezas".
 - "ajustar": la cantidad total que queda ahora.
 - Cantidades en números (medio kilo = 0.5 kg; una docena = 12 ud).
 - Comida casera («he hecho natillas, hay 6 tarrinas», «he congelado 4 tuppers de sopa», «tenemos 3 botes de lomo de orza»): "añadir" con "casero": true. "nombre" = el plato («Natillas», «Sopa de cocido», «Lomo de orza»); "cantidad" = número de envases y "unidad" = el envase que diga (tarrinas, tuppers, botes, flaneras…) o «envases» si no lo dice. "lugar": nevera salvo que diga otro sitio (el lomo de orza y las conservas caseras en aceite o manteca, despensa). Caducidad desde hoy: postres caseros (natillas, flan, arroz con leche, cuajada) 3 días; sopas, cremas, purés, guisos y salsas 3 días en la nevera y 90 en el congelador; lomo de orza y conservas caseras en aceite o manteca 60 días; mermelada casera 90. Si luego dice que se han comido envases, es "gastar" con ese número.`;
@@ -452,6 +463,7 @@ Devuelve SOLO JSON: {"lista": [{"texto": "Leche entera · 1 brik de 1 L", "secci
       `Costumbres de la casa que debes respetar: ${Shared.cfg().patrones.join('; ') || 'ninguna'}.`,
       r ? `En casa se comen unas ${fmtNum(r)} raciones por comida.` : '',
       quienComeTexto(input.semana),
+      sinCocinarTexto(),
       `Compran sobre todo en ${Shared.cfg().principal}.`,
       'Para cada plato añade "descongelar": lo que haya que sacar del congelador la noche anterior (o vacío).',
       platosAnt.length ? `Platos de la semana anterior (no los repitas): ${platosAnt.join(', ')}.` : '',
@@ -484,7 +496,7 @@ function cadBadge(it) {
   return `<span class="cad ${cls}">${txt}</span>`;
 }
 function viewInventory(v, [mode]) {
-  if (mode === 'voz') return viewInvVoice(v);
+  if (mode === 'voz') { history.replaceState(null, '', '#/inventario'); v.innerHTML = ''; setTimeout(() => { App.render(); VozPop.open({ tipo: 'inventario' }); }, 0); return; } // el mismo micrófono de toda la app
   if (mode === 'fotos') return viewInvPhotos(v);
   if (mode === 'escaneo') return viewInvScan(v);
   if (mode === 'cambios') return viewInvChanges(v);
@@ -494,8 +506,7 @@ function viewInventory(v, [mode]) {
   const L = inv();
   const al = Avisos.list();
   v.innerHTML = `
-    <button class="btn btn-big mic-btn" id="voz">🎤 Contar qué ha cambiado</button>
-    <a class="btn btn-big ticket-btn" href="#/inventario/ticket" style="margin-top:8px">🧾 Foto del ticket de la compra</a>
+    <a class="btn btn-big ticket-btn" href="#/inventario/ticket">🧾 Foto del ticket de la compra</a>
     <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Fotos</a><button class="btn secondary grow" id="casero">🏠 Casero</button><button class="btn secondary grow" id="add">+ Añadir</button></div>
     ${al.length ? `<div class="card alert-card" style="margin-top:12px"><b>⚠ Avisos</b>${al.map((a) => `<div class="row al-row"><span class="grow small">${esc(a.txt)}</span>
       ${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">Gastado</button>` : ''}${avisoTick(a)}</div>`).join('')}
@@ -508,7 +519,6 @@ function viewInventory(v, [mode]) {
     }).join('')}</div>
     ${L.length && Gemini.key() ? `<div class="stack" style="margin-top:12px"><button class="btn secondary" id="gastar2">✨ Ideas para gastar lo que hay</button><button class="btn secondary" id="rework">🔄 Reajustar el menú de la semana con el inventario</button></div>` : ''}
     <p class="muted small">Consejo: mantén pulsado el icono de la app y arrastra «Contar cambios del inventario» a la pantalla de inicio para tener el micrófono a un toque.</p>`;
-  $('#voz', v).onclick = () => (location.hash = '#/inventario/voz');
   $('#add', v).onclick = () => invSheet();
   $('#casero', v).onclick = () => caseroSheet();
   $$('[data-one]', v).forEach((b) => b.onclick = () => {
@@ -518,7 +528,7 @@ function viewInventory(v, [mode]) {
   });
   $$('[data-ed]', v).forEach((li) => li.onclick = (e) => { if (e.target.closest('button')) return; invSheet(Shared.get('inventario', li.dataset.ed)); });
   $$('[data-frz]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.frz); it.lugar = 'congelador'; it.caduca = addDays(todayStr(), 90); Shared.upsert('inventario', it); toast(`❄️ ${it.nombre} al congelador. Ponle la fecha en la bolsa.`); App.render(true); });
-  $$('[data-thaw]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.thaw); it.lugar = 'nevera'; it.caduca = addDays(todayStr(), 2); Shared.upsert('inventario', it); toast(`${it.nombre} a la nevera para descongelar (úsalo en 1-2 días)`); App.render(true); });
+  $$('[data-thaw]', v).forEach((b) => b.onclick = () => descongelarSheet(Shared.get('inventario', b.dataset.thaw)));
   $$('[data-use]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.use); Shared.remove('inventario', it.id); toast(`${it.nombre} gastado`, { label: 'Deshacer', fn: () => { it._del = false; Shared.upsert('inventario', it); App.render(true); } }); App.render(true); });
   const gastar = () => { if (!Gemini.key()) return (location.hash = '#/ajustes'); Jobs.start('gastar', 'Ideas para gastar lo que hay', {}); toast('Pensando recetas para gastar lo que hay… te aviso'); };
   $('#gastar', v) && ($('#gastar', v).onclick = gastar);
@@ -528,7 +538,7 @@ function viewInventory(v, [mode]) {
 function invRow(i, k) {
   const frio = k !== 'congelador' ? `<button class="icon-btn" data-frz="${i.id}" aria-label="Congelar ${esc(i.nombre)}">❄️</button>` : `<button class="icon-btn" data-thaw="${i.id}" aria-label="Descongelar ${esc(i.nombre)}">🔥</button>`;
   const usar = `<button class="icon-btn" data-use="${i.id}" aria-label="Gastado ${esc(i.nombre)}">✓</button>`;
-  const cant = i.cantidad != null ? `<span class="muted small"> · ${fmtNum(i.cantidad)} ${esc(i.unidad || '')}</span>` : '';
+  const cant = (i.cantidad != null ? `<span class="muted small"> · ${fmtNum(i.cantidad)} ${esc(i.unidad || '')}</span>` : '') + (parseNum(i.piezas) > 0 ? `<span class="muted small"> · ${esc(fmtPiezas(i, parseNum(i.piezas)))}</span>` : '');
   if (!i.casero) return `<li data-ed="${i.id}"><div class="grow"><b>${esc(i.nombre)}</b>${cant}</div>${cadBadge(i)}${frio}${usar}</li>`;
   const hecho = i.hecho ? ` · hecho el ${new Date(i.hecho + 'T12:00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' })}` : '';
   return `<li data-ed="${i.id}" class="casero"><div class="grow"><b>🏠 ${esc(i.nombre)}</b>${cant}<div class="muted small">Casero${hecho}</div>
@@ -549,6 +559,7 @@ function invSheet(it) {
     <label class="field"><span>Qué es</span><input id="in" value="${esc(it.nombre)}" placeholder="Espinacas, pechugas de pollo…"></label>
     <div class="row"><label class="field grow"><span>Cantidad</span><input id="iq" inputmode="decimal" value="${it.cantidad != null ? fmtNum(it.cantidad) : ''}"></label>
       <label class="field grow"><span>Unidad</span><input id="iu" list="inv-units" value="${esc(it.unidad || '')}" placeholder="g, kg, ud…"></label></div>
+    <label class="field"><span>Piezas (opcional: lubinas, rodajas, croquetas…)</span><input id="ip" inputmode="decimal" value="${parseNum(it.piezas) > 0 ? fmtNum(it.piezas) : ''}" placeholder="Para sacar del congelador por piezas"></label>
     <datalist id="inv-units">${['g', 'kg', 'ml', 'l', 'ud', 'paquete', 'bote', 'lata', 'bandeja', 'bolsa', 'brik'].map((u) => `<option value="${u}">`).join('')}</datalist>
     <div class="seg small-seg">${Object.entries(LUGARES).map(([k, l]) => `<a href="javascript:void 0" data-lg="${k}" class="${it.lugar === k ? 'on' : ''}">${l}</a>`).join('')}</div>
     <label class="field"><span>Caduca</span><input id="ic" type="date" value="${esc(it.caduca || '')}"></label>
@@ -564,6 +575,7 @@ function invSheet(it) {
   $('#iok', box).onclick = () => {
     it.nombre = $('#in', box).value.trim(); if (!it.nombre) return toast('Escribe qué es');
     it.cantidad = parseNum($('#iq', box).value); it.unidad = $('#iu', box).value.trim(); it.caduca = $('#ic', box).value;
+    const pz = parseNum($('#ip', box).value); if (pz > 0) it.piezas = pz; else delete it.piezas;
     Shared.upsert('inventario', it); close(); App.render(true);
   };
   setTimeout(() => $('#in', box).focus(), 50);
@@ -624,59 +636,10 @@ function caseroSheet(pre = {}) {
 }
 
 /* --- Dictar cambios (micrófono) --- */
-function viewInvVoice(v) {
-  App.setTitle('¿Qué ha cambiado?', true);
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  v.innerHTML = `<div class="card center stack">
-    <p class="small" style="margin:0">Cuéntalo como te salga: <i>«he comprado un kilo de pollo y dos bolsas de espinacas, se han acabado los huevos y he congelado el pan»</i>.</p>
-    <button class="rec-btn" id="mic" aria-label="Hablar">${ICON.mic}</button>
-    <p class="muted small" id="hint">${SR ? 'Toca para hablar' : 'Toca para grabar'}</p>
-    <textarea id="txt" placeholder="…o escríbelo aquí" style="min-height:110px;text-align:left"></textarea>
-    <button class="btn btn-big" id="go">Actualizar inventario</button>
-    ${!Gemini.key() ? '<p class="muted small">Necesita la clave de Gemini (Ajustes).</p>' : ''}
-  </div>`;
-  const pre = ls.get('inv_prefill', ''); if (pre) { $('#txt', v).value = pre; ls.del('inv_prefill'); }
-  let rec = null, listening = false, base = '', recording = false;
-  const mic = $('#mic', v), hint = $('#hint', v), ta = $('#txt', v);
-  const stopSR = () => { listening = false; mic.classList.remove('rec'); mic.innerHTML = ICON.mic; hint.textContent = 'Toca para seguir hablando'; try { rec && rec.stop(); } catch {} };
-  const startSR = () => {
-    rec = new SR(); rec.lang = 'es-ES'; rec.continuous = true; rec.interimResults = true;
-    base = ta.value ? ta.value.trim() + ' ' : '';
-    rec.onresult = (e) => {
-      let fin = '', tmp = '';
-      for (let k = 0; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) fin += t + ' '; else tmp += t; }
-      ta.value = (base + fin + tmp).trim();
-    };
-    rec.onerror = (e) => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { stopSR(); hint.textContent = 'Permite el micrófono para dictar'; } };
-    rec.onend = () => { if (listening && document.body.contains(mic)) { base = ta.value ? ta.value.trim() + ' ' : ''; try { rec.start(); } catch {} } };
-    try { rec.start(); listening = true; mic.classList.add('rec'); mic.innerHTML = ICON.stop; hint.textContent = 'Escuchando… toca para parar'; } catch { hint.textContent = 'Toca para hablar'; }
-  };
-  mic.onclick = async () => {
-    if (SR) { listening ? stopSR() : startSR(); return; }
-    if (!recording) {
-      try { await Recorder.start(); } catch { return toast('Permite el micrófono para grabar'); }
-      recording = true; mic.classList.add('rec'); mic.innerHTML = ICON.stop; hint.textContent = 'Grabando… toca para terminar';
-    } else {
-      recording = false;
-      const blob = await Recorder.stop();
-      if (!Gemini.key()) return (location.hash = '#/ajustes');
-      let b64, mime = 'audio/wav';
-      try { b64 = await blobToWavBase64(blob); } catch { b64 = await blobToBase64(blob); mime = (blob.type || 'audio/webm').split(';')[0]; }
-      runJobInView(v, 'inv_voz', 'Cambios del inventario', { b64, mime }, 'Escuchando lo que ha cambiado…');
-    }
-  };
-  $('#go', v).onclick = () => {
-    if (listening) stopSR();
-    const t = ta.value.trim(); if (!t) return toast('Cuéntame qué ha cambiado');
-    if (!Gemini.key()) return (location.hash = '#/ajustes');
-    runJobInView(v, 'inv_texto', 'Cambios del inventario', { texto: t }, 'Actualizando el inventario…');
-  };
-  if (SR && Gemini.key()) setTimeout(() => { if (document.body.contains(mic) && !listening) startSR(); }, 300); // empieza a escuchar directamente
-}
 function applyChange(c) {
   const lugar = ['nevera', 'congelador', 'despensa'].includes(c.lugar) ? c.lugar : null;
-  const it = findInv(c.nombre, lugar);
   const acc = norm(c.accion);
+  const it = findInv(c.nombre, acc === 'descongelar' ? 'congelador' : acc === 'congelar' ? 'nevera' : lugar);
   if (acc === 'anadir') {
     if (c.casero === true || c.casero === 'true') {
       const nuevo = Shared.upsert('inventario', { id: uid(), nombre: cap(c.nombre), cantidad: c.cantidad ?? null, unidad: c.unidad || 'envases', lugar: lugar || 'nevera', caduca: c.caduca || caducaCasero(c.nombre, lugar || 'nevera'), casero: true, hecho: todayStr(), ...(c.rid ? { rid: c.rid } : {}) });
@@ -686,13 +649,25 @@ function applyChange(c) {
     const b1 = same && toBase(same.cantidad, same.unidad, same.nombre), b2 = toBase(c.cantidad, c.unidad, c.nombre);
     if (same && b1 && b2 && b1.base === b2.base) {
       const antes = { ...same };
-      const r = fromBase(b1.q + b2.q, b1.base); Object.assign(same, r); if (c.caduca && (!same.caduca || c.caduca < same.caduca)) same.caduca = c.caduca; Shared.upsert('inventario', same);
+      const r = fromBase(b1.q + b2.q, b1.base); Object.assign(same, r); if (c.caduca && (!same.caduca || c.caduca < same.caduca)) same.caduca = c.caduca;
+      if (parseNum(same.piezas) > 0 && parseNum(c.piezas) > 0) same.piezas = parseNum(same.piezas) + parseNum(c.piezas);
+      Shared.upsert('inventario', same);
       return { id: same.id, antes };
     }
-    const nuevo = Shared.upsert('inventario', { id: uid(), nombre: cap(c.nombre), cantidad: c.cantidad ?? null, unidad: c.unidad || '', lugar: lugar || 'nevera', caduca: c.caduca || '' });
+    const nuevo = Shared.upsert('inventario', { id: uid(), nombre: cap(c.nombre), cantidad: c.cantidad ?? null, unidad: c.unidad || '', lugar: lugar || 'nevera', caduca: c.caduca || '', ...(parseNum(c.piezas) > 0 ? { piezas: parseNum(c.piezas) } : {}) });
     return { id: nuevo.id, antes: null };
   }
   if (!it) return;
+  // gastar por piezas («nos hemos comido 4 croquetas»): se pasa a cantidad
+  if (acc === 'gastar' && parseNum(c.piezas) > 0 && c.cantidad == null) {
+    const n = parseNum(c.piezas), pz = piezasDe(it), b = toBase(it.cantidad, it.unidad, it.nombre);
+    if (!pz) return; // no se sabe cuántas piezas son: mejor no tocarlo
+    const resto = Math.round((pz.n - n) * 100) / 100;
+    if (resto <= 0) { Shared.remove('inventario', it.id); return; }
+    if (pz.unidades) c = { ...c, cantidad: n, unidad: it.unidad };
+    else if (b && b.q > 0) { c = { ...c, cantidad: (b.q * n) / pz.n, unidad: b.base }; it.piezas = resto; }
+    else { it.piezas = resto; Shared.upsert('inventario', it); return; }
+  }
   if (acc === 'quitar' || (acc === 'gastar' && c.cantidad == null)) { Shared.remove('inventario', it.id); return; }
   if (acc === 'gastar') {
     const b1 = toBase(it.cantidad, it.unidad, it.nombre), b2 = toBase(c.cantidad, c.unidad, c.nombre);
@@ -700,8 +675,244 @@ function applyChange(c) {
     return;
   }
   if (acc === 'ajustar') { if (c.cantidad === 0) Shared.remove('inventario', it.id); else { it.cantidad = c.cantidad; if (c.unidad) it.unidad = c.unidad; Shared.upsert('inventario', it); } return; }
-  if (acc === 'congelar') { it.lugar = 'congelador'; it.caduca = c.caduca || addDays(todayStr(), 90); Shared.upsert('inventario', it); return; }
-  if (acc === 'descongelar') { it.lugar = 'nevera'; it.caduca = c.caduca || addDays(todayStr(), 2); Shared.upsert('inventario', it); }
+  if (acc === 'congelar' || acc === 'descongelar') return moverParte(it, c.cantidad, c.unidad, acc === 'congelar' ? 'congelador' : 'nevera', c.caduca, c.piezas, c.piezasTotal);
+}
+
+/* ---------------- Descongelar solo lo que hace falta ---------------- */
+// Piezas: el pescado y la carne se compran a peso pero se sacan por piezas (media lubina, 3 de salmón, 4 croquetas)
+const PESO_PIEZA = [[/lubina|dorada|trucha|besugo|lenguado|pargo/, 400], [/rodaballo/, 1000], [/caballa/, 300], [/sardina|boqueron|salmonete/, 50],
+  [/salmon|merluza|bacalao|atun|emperador|rape|corvina|perca|panga|abadejo|bonito/, 200], [/croqueta/, 35], [/gamba|langostino|carabinero/, 25],
+  [/pechuga/, 250], [/contramuslo|muslo/, 150], [/alita/, 60], [/hamburguesa/, 120], [/chuleta|costilla/, 200], [/filete|escalope|lomo/, 150],
+  [/salchicha|longaniza/, 70], [/calamar|sepia/, 250], [/san jacobo|empanadilla|nugget/, 40], [/barra|baguette/, 250], [/pizza/, 400]];
+const PIEZA_PALABRAS = [[/lubina/, 'lubina'], [/dorada/, 'dorada'], [/trucha/, 'trucha'], [/caballa/, 'caballa'], [/besugo/, 'besugo'], [/rodaballo/, 'rodaballo'], [/lenguado/, 'lenguado'],
+  [/sardina/, 'sardina'], [/boqueron/, ['boquerón', 'boquerones']], [/salmonete/, 'salmonete'], [/croqueta/, 'croqueta'], [/gamba/, 'gamba'], [/langostino/, 'langostino'],
+  [/pechuga/, 'pechuga'], [/contramuslo/, 'contramuslo'], [/muslo/, 'muslo'], [/alita/, 'alita'], [/hamburguesa/, 'hamburguesa'], [/chuleta/, 'chuleta'], [/filete/, 'filete'],
+  [/escalope/, 'escalope'], [/salchicha/, 'salchicha'], [/calamar/, ['calamar', 'calamares']], [/sepia/, 'sepia'], [/empanadilla/, 'empanadilla'],
+  [/san jacobo/, ['san jacobo', 'san jacobos']], [/nugget/, 'nugget'], [/barra|baguette/, 'barra'], [/pizza/, 'pizza']];
+const pesoPieza = (it) => PESO_PIEZA.find(([re]) => re.test(norm(it.nombre || '')))?.[1] || null;
+// Lo que se suele partir (pescado entero, pechugas, pizza…) va de media en media; lo demás, de una en una
+const pasoPieza = (it) => (/lubina|dorada|trucha|besugo|lenguado|pargo|rodaballo|caballa|pechuga|pizza|barra|baguette|calamar|sepia|pulpo/.test(norm(it.nombre || '')) ? 0.5 : 1);
+const porPiezas = (it) => parseNum(it.piezas) > 0 || !!pesoPieza(it);
+// Cuántas piezas hay: las apuntadas, las unidades, o una estimación por el peso típico de cada pieza
+function piezasDe(it) {
+  if (parseNum(it.piezas) > 0) return { n: parseNum(it.piezas), estimado: false };
+  const b = toBase(it.cantidad, it.unidad, it.nombre);
+  if (b && b.q > 0 && b.base !== 'g' && b.base !== 'ml') return { n: b.q, estimado: false, unidades: true };
+  const pp = pesoPieza(it) || 200, paso = pasoPieza(it); // si no se sabe, unos 200 g por pieza
+  if (b && b.base === 'g' && b.q > 0) return { n: Math.max(paso, Math.round(b.q / pp / paso) * paso), estimado: true };
+  return null;
+}
+function nombrePieza(it, n) {
+  const x = PIEZA_PALABRAS.find(([re]) => re.test(norm(it.nombre || '')));
+  const [sg, pl] = !x ? ['pieza', 'piezas'] : Array.isArray(x[1]) ? x[1] : [x[1], x[1] + 's'];
+  return n > 1 ? pl : sg;
+}
+const fmtPiezas = (it, n) => `${fmtNum(Math.round(n * 100) / 100)} ${nombrePieza(it, n)}`;
+const redondeaA = (x, paso) => Math.round(x / paso) * paso;
+
+// Pasa una parte de un producto al congelador o a la nevera (por cantidad o por piezas); si no se sabe cuánto o es todo, se mueve entero
+function moverParte(it, cantidad, unidad, destino, caduca, piezas, piezasTotal) {
+  const antes = { ...it };
+  caduca = caduca || addDays(todayStr(), destino === 'congelador' ? 90 : 2);
+  const extra = { ...(destino === 'nevera' ? { descongelado: todayStr() } : {}), ...(it.casero ? { casero: true, hecho: it.hecho || '' } : {}), ...(it.rid ? { rid: it.rid } : {}) };
+  const todo = () => {
+    it.lugar = destino; it.caduca = caduca;
+    if (destino === 'nevera') it.descongelado = todayStr(); else delete it.descongelado;
+    Shared.upsert('inventario', it);
+    return { antes, nuevo: null, todo: true };
+  };
+  const b1 = toBase(it.cantidad, it.unidad, it.nombre);
+  piezas = parseNum(piezas);
+  if (piezas > 0) {
+    const pz = parseNum(piezasTotal) > 0 ? { n: parseNum(piezasTotal) } : piezasDe(it);
+    if (pz?.unidades) return moverParte(it, piezas, it.unidad, destino, caduca); // ya va por unidades
+    if (!pz) return todo();
+    if (piezas >= pz.n - 1e-6) { it.piezas = pz.n; return todo(); }
+    let parte = { cantidad: null, unidad: '' };
+    if (b1 && (b1.base === 'g' || b1.base === 'ml') && b1.q > 0) { const q = (b1.q * piezas) / pz.n; Object.assign(it, fromBase(b1.q - q, b1.base)); parte = fromBase(q, b1.base); }
+    it.piezas = Math.round((pz.n - piezas) * 100) / 100;
+    Shared.upsert('inventario', it);
+    const nuevo = Shared.upsert('inventario', { id: uid(), nombre: it.nombre, ...parte, piezas, lugar: destino, caduca, ...extra });
+    return { antes, nuevo, todo: false };
+  }
+  const b2 = toBase(parseNum(cantidad), unidad || it.unidad, it.nombre);
+  if (!(b1 && b2 && b1.base === b2.base && b2.q > 0 && b2.q < b1.q - 1e-6)) return todo();
+  // si tenía las piezas apuntadas, se reparten según el peso
+  let pzParte = null;
+  if (parseNum(it.piezas) > 0) { const T = parseNum(it.piezas), resto = Math.max(0, redondeaA(((b1.q - b2.q) / b1.q) * T, pasoPieza(it))); pzParte = Math.max(0, T - resto) || null; it.piezas = resto || null; }
+  Object.assign(it, fromBase(b1.q - b2.q, b1.base));
+  Shared.upsert('inventario', it);
+  const nuevo = Shared.upsert('inventario', { id: uid(), nombre: it.nombre, ...fromBase(b2.q, b2.base), ...(pzParte ? { piezas: pzParte } : {}), lugar: destino, caduca, ...extra });
+  return { antes, nuevo, todo: false };
+}
+function deshacerParte(r) {
+  if (!r) return;
+  Shared.upsert('inventario', { ...r.antes, _del: false });
+  if (r.nuevo) Shared.remove('inventario', r.nuevo.id);
+}
+const CONTABLES = /filete|pieza|muslo|contramuslo|hamburguesa|salchicha|pechuga|rodaja|lomo|chuleta|trozo|racion|tarrina|envase|tupper|taper/;
+// Cuánto sacar: lo que pide el plato del menú que lo lleva (si es del recetario, su receta) o, si no, una comida de casa
+function sugerenciaDescongelar(it, ref) {
+  const b = toBase(it.cantidad, it.unidad, it.nombre);
+  if (!b || !(b.q > 0)) return null;
+  const entrada = ref || Avisos.descongelar().find((x) => matchScore(x.nombre, it.nombre)) || null;
+  const rac = (entrada && racionesDe(entrada.fecha, entrada.k)) || racionesCasa() || 4;
+  const para = entrada ? `para ${entrada.k === 'comida' ? 'la comida' : 'la cena'} de ${diaCorto(entrada.fecha)}` : 'para una comida';
+  if (entrada) {
+    const m = Shared.get('menus', 'm' + mondayOf(new Date(entrada.fecha + 'T12:00:00')));
+    const p = m?.dias?.find((x) => x.fecha === entrada.fecha)?.[entrada.k];
+    const r = p?.id && Store.get(p.id);
+    const ing = r && r.ingredientes.find((x) => matchScore(x.nombre, it.nombre));
+    const bi = ing && toBase(parseNum(ing.cantidad) * rac / (r.raciones || 4), ing.unidad, ing.nombre);
+    if (bi && bi.base === b.base && bi.q > 0) return { q: Math.min(b.q, bi.q), base: b.base, motivo: para };
+  }
+  let q;
+  if (b.base === 'g' || b.base === 'ml') q = Math.ceil((rac * (b.base === 'g' ? 150 : 250)) / 50) * 50;
+  else q = b.base === 'ud' || CONTABLES.test(norm(it.unidad + ' ' + it.nombre)) ? Math.ceil(rac) : 1;
+  return { q: Math.min(b.q, q), base: b.base, motivo: para };
+}
+// Cómo se cuenta un producto al descongelar: los pesos en g o ml; lo demás, en su unidad
+function vistaCantidad(it) {
+  const b = toBase(it.cantidad, it.unidad, it.nombre);
+  if (!b || !(b.q > 0)) return null;
+  const peso = b.base === 'g' || b.base === 'ml';
+  const u = peso ? b.base : it.unidad || 'ud';
+  const fmt = (x) => (peso && x >= 1000 ? `${fmtNum(Math.round(x / 10) / 100)} ${b.base === 'g' ? 'kg' : 'l'}` : `${fmtNum(Math.round(x * 100) / 100)} ${u}`);
+  return { b, peso, u, total: b.q, paso: peso ? (b.q > 2000 ? 100 : 50) : 1, fmt };
+}
+// Ventana: ¿cuánto sacas del congelador? (por piezas o por peso)
+function descongelarSheet(it, { ref = null, onDone } = {}) {
+  const vc = vistaCantidad(it), pz0 = piezasDe(it);
+  const hecho = (txt, r) => {
+    onDone?.(r);
+    App.render(true);
+    toast(txt, { label: 'Deshacer', fn: () => { deshacerParte(r); App.render(true); } }, 8000);
+  };
+  if (!vc && !pz0) { hecho(`🧊 ${it.nombre} a la nevera para descongelar (úsalo en 1-2 días)`, moverParte(it, null, null, 'nevera')); return; } // sin cantidad: se pasa entero
+  const pesoOk = !!vc?.peso, sug = sugerenciaDescongelar(it, ref);
+  let T = pz0 && !pz0.unidades ? pz0.n : null; // piezas en total (las de peso)
+  // por piezas si no hay cantidad, si va en bolsas o paquetes con las piezas apuntadas, o si es pescado, carne en piezas…
+  let modo = !vc || (!pesoOk && T) ? 'piezas' : pesoOk && porPiezas(it) ? 'piezas' : 'peso';
+  const pasoP = pasoPieza(it);
+  const redondea = (x) => Math.max(vc.paso, Math.round(x / vc.paso) * vc.paso);
+  const sugPiezas = () => (sug && pesoOk && T ? Math.min(T, Math.max(pasoP, Math.ceil(sug.q / (vc.total / T) / pasoP) * pasoP)) : Math.min(T || 1, 1));
+  let q = modo === 'piezas' ? sugPiezas() : Math.min(vc.total, sug ? sug.q : vc.peso ? redondea(Math.min(vc.total, 500)) : 1);
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card stack">
+    <h3>🧊 ¿Cuánto sacas del congelador?</h3>
+    <p class="small" style="margin:0"><b>${esc(it.nombre)}</b> · hay ${esc(vc ? vc.fmt(vc.total) : '')}${T ? `${vc ? ' (' : ''}${pz0.estimado ? 'unas ' : ''}${esc(fmtPiezas(it, T))}${vc ? ')' : ''}` : ''} en el congelador. Saca solo lo que vayas a usar.</p>
+    ${pesoOk ? `<div class="seg small-seg" id="dmodo"><a href="javascript:void 0" data-m="piezas">Por piezas</a><a href="javascript:void 0" data-m="peso">Por peso</a></div>` : ''}
+    <div class="cant-pick"><button class="icon-btn" id="dm" aria-label="Menos">−</button><input id="dq" type="number" inputmode="decimal" min="0"><span id="du"></span><button class="icon-btn" id="dp" aria-label="Más">+</button></div>
+    <div class="small dtot" id="dtot">En total hay <input id="dt" type="number" inputmode="decimal" min="0" step="${pasoP}" value="${T ?? ''}"> <span id="dtu"></span><span class="muted" id="dte">${pz0?.estimado ? ' (calculado por el peso: cámbialo si no es así)' : ''}</span></div>
+    <div class="chips wrap" id="dchips"></div>
+    <p class="small muted" id="dr" style="margin:0"></p>
+    <div class="row"><button class="btn secondary" id="dx">Cancelar</button><button class="btn grow" id="dok">🧊 Descongelar</button></div></div>`;
+  document.body.appendChild(box);
+  const inp = $('#dq', box), tot = $('#dt', box), close = () => box.remove();
+  const paso = () => (modo === 'piezas' ? pasoP : vc.paso);
+  const fmtQ = (x) => (modo === 'piezas' ? fmtPiezas(it, x) : vc.fmt(x));
+  const total = () => (modo === 'piezas' ? T : vc.total);
+  const pintaModo = () => {
+    $$('[data-m]', box).forEach((a) => a.classList.toggle('on', a.dataset.m === modo));
+    $('#dtot', box).hidden = modo !== 'piezas';
+    inp.step = paso();
+    const tt = total();
+    const opciones = [
+      modo === 'piezas' ? (sug && pesoOk && T && sugPiezas() < T ? [`${cap(sug.motivo)}: ${fmtPiezas(it, sugPiezas())}`, sugPiezas()] : null) : sug && sug.q < vc.total ? [`${cap(sug.motivo)}: ${vc.fmt(sug.q)}`, sug.q] : null,
+      tt && tt / 2 >= paso() ? [`La mitad: ${fmtQ(Math.max(paso(), redondeaA(tt / 2, paso())))}`, Math.max(paso(), redondeaA(tt / 2, paso()))] : null,
+      tt ? [`Todo: ${fmtQ(tt)}`, tt] : null,
+    ].filter((o, i, xs) => o && xs.findIndex((y) => y && y[1] === o[1]) === i);
+    $('#dchips', box).innerHTML = opciones.map(([l, x]) => `<button class="chip" data-q="${x}">${esc(l)}</button>`).join('');
+    $$('[data-q]', box).forEach((c) => c.onclick = () => { inp.value = c.dataset.q; pinta(); });
+    pinta();
+  };
+  const pinta = () => {
+    T = parseNum(tot.value) > 0 ? parseNum(tot.value) : T && !tot.value ? null : T;
+    $('#du', box).textContent = modo === 'piezas' ? nombrePieza(it, parseNum(inp.value) || 2) : vc.u;
+    $('#dtu', box).textContent = nombrePieza(it, 2);
+    const tt = total();
+    q = Math.max(0, parseNum(inp.value) || 0);
+    if (tt) q = Math.min(tt, q);
+    let txt;
+    if (modo === 'piezas' && !T) txt = '¿Cuántas piezas hay en total? Así sé cuánto queda.';
+    else if (!q) txt = 'Elige cuánto sacas';
+    else if (q >= tt) txt = 'Se descongela todo.';
+    else if (modo === 'piezas') txt = `${pesoOk ? `Son unos ${vc.fmt((vc.total * q) / T)}. ` : ''}Quedarán ${fmtPiezas(it, T - q)}${pesoOk ? ` (${vc.fmt(vc.total - (vc.total * q) / T)})` : ''} en el congelador.`;
+    else txt = `Quedarán ${vc.fmt(vc.total - q)} en el congelador.`;
+    $('#dr', box).textContent = txt;
+    $$('[data-q]', box).forEach((c) => c.classList.toggle('on', +c.dataset.q === q));
+    $('#dok', box).disabled = !q || (modo === 'piezas' && !T);
+  };
+  $$('[data-m]', box).forEach((a) => a.onclick = () => {
+    if (a.dataset.m === modo) return;
+    const v0 = parseNum(inp.value) || 0;
+    modo = a.dataset.m;
+    // se traduce lo elegido de piezas a gramos y al revés
+    inp.value = modo === 'peso' ? (T ? redondea((vc.total * v0) / T) : redondea(Math.min(vc.total, 500))) : T ? Math.min(T, Math.max(pasoP, Math.ceil(v0 / (vc.total / T) / pasoP) * pasoP)) : 1;
+    pintaModo();
+  });
+  $('#dm', box).onclick = () => { inp.value = Math.max(0, Math.round(((parseNum(inp.value) || 0) - paso()) * 100) / 100); pinta(); };
+  $('#dp', box).onclick = () => { const tt = total(); inp.value = Math.round(((parseNum(inp.value) || 0) + paso()) * 100) / 100; if (tt) inp.value = Math.min(tt, +inp.value); pinta(); };
+  inp.oninput = pinta;
+  tot.oninput = () => { $('#dte', box).textContent = ''; pintaModo(); };
+  box.onclick = (e) => { if (e.target === box) close(); };
+  $('#dx', box).onclick = close;
+  $('#dok', box).onclick = () => {
+    pinta(); if (!q) return;
+    close();
+    if (modo === 'piezas') {
+      const r = moverParte(it, null, null, 'nevera', null, q, T);
+      hecho(r.todo ? `🧊 ${it.nombre} a la nevera para descongelar (úsalo en 1-2 días)` : `🧊 ${fmtPiezas(it, q)} de ${it.nombre}${pesoOk ? ` (unos ${vc.fmt((vc.total * q) / T)})` : ''} a la nevera; quedan ${fmtPiezas(it, T - q)} en el congelador`, r);
+    } else {
+      const r = moverParte(it, q, vc.u, 'nevera');
+      hecho(r.todo ? `🧊 ${it.nombre} a la nevera para descongelar (úsalo en 1-2 días)` : `🧊 ${vc.fmt(q)} de ${it.nombre} a la nevera; quedan ${vc.fmt(vc.total - q)} en el congelador`, r);
+    }
+  };
+  inp.value = q;
+  pintaModo();
+}
+// En las listas de cambios (voz, Google Home…): cuánto se saca de cada cosa que se descongela, por piezas o por peso
+function cantidadDescongelarHTML(c, key) {
+  if (norm(c.accion) !== 'descongelar') return '';
+  const it = findInv(c.nombre, 'congelador');
+  if (!it || it.lugar !== 'congelador') return '';
+  const vc = vistaCantidad(it), pz = piezasDe(it);
+  if (!vc && !pz) return '';
+  const pesoOk = !!vc?.peso, T = pz && !pz.unidades ? pz.n : null, pasoP = pasoPieza(it);
+  const dichoPz = parseNum(c.piezas) > 0 ? parseNum(c.piezas) : null;
+  const dicho = c.cantidad != null && vc && toBase(parseNum(c.cantidad), c.unidad || it.unidad, it.nombre);
+  const sug = sugerenciaDescongelar(it);
+  const modo = !vc || (!pesoOk && T) ? 'piezas' : !pesoOk ? 'peso' : dichoPz ? 'piezas' : dicho && dicho.base === vc.b.base ? 'peso' : porPiezas(it) ? 'piezas' : 'peso';
+  let valor;
+  if (modo === 'piezas') valor = dichoPz || (sug && pesoOk && T ? Math.min(T, Math.max(pasoP, Math.ceil(sug.q / (vc.total / T) / pasoP) * pasoP)) : 1);
+  else valor = dicho && dicho.base === vc.b.base ? Math.min(vc.total, dicho.q) : !pesoOk && dichoPz ? dichoPz : sug?.q || vc.total;
+  if (vc && !vc.peso) valor = Math.round(valor * 100) / 100;
+  return `<div class="cq small" data-tg="${pesoOk ? vc.total : ''}" data-paso="${pasoP}" data-pasog="${vc?.paso || 1}">
+    <span>¿Cuánto sacas?</span><input type="number" inputmode="decimal" min="0" step="${modo === 'piezas' ? pasoP : vc.paso}" data-cq="${key}" data-u="${esc(vc ? vc.u : '')}" value="${valor}">
+    ${pesoOk ? `<select data-cqu="${key}"><option value="piezas"${modo === 'piezas' ? ' selected' : ''}>${esc(nombrePieza(it, 2))}</option><option value="peso"${modo === 'peso' ? ' selected' : ''}>${esc(vc.u)}</option></select>` : `<span>${esc(modo === 'piezas' ? nombrePieza(it, 2) : vc.u)}</span>`}
+    <span class="cq-tot"${modo === 'piezas' ? '' : ' hidden'}>de <input type="number" inputmode="decimal" min="0" step="${pasoP}" data-cqt="${key}" value="${T ?? ''}"> en total</span>
+    ${vc ? `<span class="cq-pes"${modo === 'peso' ? '' : ' hidden'}>de ${esc(vc.fmt(vc.total))}</span>` : ''}</div>`;
+}
+// Al cambiar piezas ↔ gramos en una tarjeta, se traduce la cantidad
+document.addEventListener('change', (e) => {
+  const s = e.target.closest('[data-cqu]'); if (!s) return;
+  const box = s.closest('.cq'), key = s.dataset.cqu, q = $(`[data-cq="${key}"]`, box), t = $(`[data-cqt="${key}"]`, box);
+  const tg = parseNum(box.dataset.tg), T = parseNum(t?.value), v = parseNum(q.value) || 0, pasoP = +box.dataset.paso, pasoG = +box.dataset.pasog;
+  if (s.value === 'peso') { q.value = T > 0 && tg ? Math.max(pasoG, Math.round((tg * v) / T / pasoG) * pasoG) : Math.min(tg || 500, 500); q.step = pasoG; }
+  else { q.value = T > 0 && tg ? Math.min(T, Math.max(pasoP, Math.ceil(v / (tg / T) / pasoP) * pasoP)) : 1; q.step = pasoP; }
+  $('.cq-tot', box).hidden = s.value !== 'piezas';
+  const pes = $('.cq-pes', box); if (pes) pes.hidden = s.value !== 'peso';
+});
+function leerCantidades(root, cambios, key = (k) => k) {
+  cambios.forEach((c, k) => {
+    const i = $(`[data-cq="${key(k)}"]`, root); if (!i) return;
+    const q = parseNum(i.value); if (!(q > 0)) return;
+    const s = $(`[data-cqu="${key(k)}"]`, root), t = $(`[data-cqt="${key(k)}"]`, root);
+    const enPiezas = s ? s.value === 'piezas' : !!t && !t.closest('.cq-tot').hidden;
+    if (enPiezas) { c.piezas = q; c.piezasTotal = parseNum(t?.value) || null; c.cantidad = null; }
+    else { c.cantidad = q; c.unidad = i.dataset.u; c.piezas = null; }
+  });
 }
 // Lista de cambios del inventario para revisar antes de aplicarlos (data-c = clave de cada casilla)
 const INV_ICO = { 'añadir': '＋', gastar: '－', quitar: '✕', congelar: '❄️', descongelar: '🔥', ajustar: '✎' };
@@ -710,7 +921,7 @@ function cambiosHTML(cambios, key = (k) => k) {
   return `<ul class="cambios">${cambios.map((c, k) => {
     const a = norm(c.accion), extra = [c.lugar, c.caduca && 'caduca el ' + fecha(c.caduca)].filter(Boolean).join(' · ');
     return `<li class="${a === 'anadir' ? 'add' : ['quitar', 'gastar'].includes(a) ? 'del' : 'mod'}"><label><input type="checkbox" data-c="${key(k)}" checked><i>${INV_ICO[c.accion] || '•'}</i>
-      <span>${esc(cap(c.accion))}: <b>${c.casero === true || c.casero === 'true' ? '🏠 ' : ''}${esc(c.nombre)}</b>${c.cantidad != null ? ` ${esc(fmtNum(c.cantidad))} ${esc(c.unidad || '')}` : ''}${extra ? ` <small>(${esc(extra)})</small>` : ''}</span></label></li>`;
+      <span>${esc(cap(c.accion))}: <b>${c.casero === true || c.casero === 'true' ? '🏠 ' : ''}${esc(c.nombre)}</b>${c.cantidad != null ? ` ${esc(fmtNum(c.cantidad))} ${esc(c.unidad || '')}` : ''}${parseNum(c.piezas) > 0 && c.cantidad == null ? ` ${esc(fmtPiezas(c, parseNum(c.piezas)))}` : ''}${extra ? ` <small>(${esc(extra)})</small>` : ''}</span></label>${cantidadDescongelarHTML(c, key(k))}</li>`;
   }).join('')}</ul>`;
 }
 function viewInvChanges(v) {
@@ -724,6 +935,7 @@ function viewInvChanges(v) {
   <div class="row" style="margin-top:12px"><a class="btn secondary" href="#/inventario/voz">Volver a dictar</a><button class="btn grow" id="ok" ${cambios.length ? '' : 'disabled'}>Aplicar cambios</button></div>
   <div id="after"></div>`;
   $('#ok', v).onclick = () => {
+    leerCantidades(v, cambios);
     const sel = $$('[data-c]', v).filter((c) => c.checked).map((c) => cambios[+c.dataset.c]);
     sel.forEach(applyChange);
     ls.del('inv_cambios');
@@ -904,6 +1116,11 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-aviso]'); if (!b) return;
   e.preventDefault();
   const key = b.dataset.aviso;
+  if (key.startsWith('d|')) {
+    const x = Avisos.descongelar().find((y) => Avisos.keyDes(y) === key);
+    const it = x && findInv(x.nombre, 'congelador');
+    if (it && it.lugar === 'congelador') { descongelarSheet(it, { ref: x, onDone: () => Avisos.marcar(key) }); return; }
+  }
   Avisos.marcar(key);
   b.closest('.al-row')?.classList.add('hecho');
   setTimeout(() => App.render(true), 250);
@@ -1065,6 +1282,8 @@ function viewSettings(v) {
       <h3>🍲 Costumbres de la casa</h3>
       <p class="muted small" style="margin:0">El menú semanal las respeta.</p>
       ${c.patrones.map((p, n) => `<div class="row pat"><span class="grow small">${esc(p)}</span><button class="icon-btn" data-pdel="${n}" aria-label="Quitar">${ICON.x}</button></div>`).join('')}
+      ${(c.sinCocinar || []).map((x, n) => `<div class="row pat"><span class="grow small">📅 Los ${esc(diaPlural(x.dia))} no se cocina${x.comidas?.length === 1 ? ` (la ${esc(x.comidas[0])})` : ''}: ${esc(x.plan)}</span><button class="icon-btn" data-sdel="${n}" aria-label="Quitar">${ICON.x}</button></div>`).join('')}
+      <p class="muted small" style="margin:0">También se lo puedes decir al micrófono: «los miércoles no da tiempo a cocinar, descongelamos un táper», o charlar con la app para que os conozca.</p>
       <div class="row"><input id="pnew" class="grow" placeholder="Ej.: los jueves cenamos pizza casera"><button class="btn" id="padd">Añadir</button></div>
       <div class="chips wrap">${PATRONES_SUGERIDOS.filter((p) => !c.patrones.includes(p)).map((p) => `<button class="chip" data-psug="${esc(p)}">+ ${esc(p)}</button>`).join('')}</div>
       <label class="field"><span>Zona (productos de temporada y cercanía)</span><input id="zona" value="${esc(c.zona)}"></label>
@@ -1144,6 +1363,7 @@ function viewSettings(v) {
     Shared.setCfg({ supers: L, principal: L.includes(c.principal) ? c.principal : L[0] }); App.render(true);
   });
   $('#princ', v).onchange = (e) => Shared.setCfg({ principal: e.target.value });
+  $$('[data-sdel]', v).forEach((b) => b.onclick = () => { const xs = (Shared.cfg().sinCocinar || []).slice(); xs.splice(+b.dataset.sdel, 1); Shared.setCfg({ sinCocinar: xs }); App.render(true); });
   $('#crea', v).oninput = (e) => { const n = +e.target.value; $('#crea-p', v).innerHTML = puntos(n); $('#crea-txt', v).textContent = CREATIVIDAD[n]; };
   $('#crea', v).onchange = (e) => { Shared.setCfg({ creatividad: +e.target.value }); toast('Guardado: los próximos menús lo tendrán en cuenta'); };
   $('#keepn', v).onchange = (e) => Shared.setCfg({ keepNota: e.target.value.trim() || 'compra casa' });

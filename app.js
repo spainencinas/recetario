@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.5.0';
+const APP_VERSION = '2.6.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -1046,6 +1046,7 @@ const App = {
     window.scrollTo(0, target);
     if (target) requestAnimationFrame(() => setTimeout(() => window.scrollTo(0, target), 60)); // tras cargar fotos
     if (typeof Avisos !== 'undefined') Avisos.badge();
+    if (typeof Fab !== 'undefined') Fab.update();
   },
 };
 
@@ -1057,10 +1058,6 @@ function viewList(v) {
   if (all.some((r) => !r.categoria)) cats.push('Sin categoría');
   v.innerHTML = `
     ${typeof avisosHTML === 'function' ? avisosHTML() : ''}
-    <a class="voice-bar" href="#/voz">
-      <span class="vb-mic">${ICON.mic}</span>
-      <span class="grow"><b>Dime qué quieres hacer</b><small>Inventario, recetas, menú, compra, temporizadores…</small></span>
-    </a>
     <div class="row home-actions">
       <a class="btn secondary grow" href="#/nueva">+ Añadir receta</a>
       <a class="btn secondary grow" href="#/inventario/ticket">🧾 Ticket de la compra</a>
@@ -1465,40 +1462,7 @@ function viewAdd(v, [mode]) {
     return;
   }
 
-  if (mode === 'voz') {
-    let recording = false, timer;
-    v.innerHTML = `<div class="card center">
-      <p>Pulsa el botón y cuenta la receta como si se la explicaras a alguien: qué echas, cuánto, a qué fuego y cuánto tiempo. Puedes grabar mientras cocinas.</p>
-      <button class="rec-btn" id="rec" aria-label="Grabar">${ICON.mic}</button>
-      <div class="big-clock" id="clock" style="font-size:36px">00:00</div>
-      <p class="muted small" id="hint">Toca para empezar a grabar</p>
-      <label class="btn ghost small">o sube un audio<input type="file" accept="audio/*" hidden id="file"></label>
-    </div>`;
-    const process = async (blob) => {
-      working('Escuchando el audio y escribiendo la receta…');
-      try {
-        let b64, mime = 'audio/wav';
-        try { b64 = await blobToWavBase64(blob); }
-        catch { b64 = await blobToBase64(blob); mime = (blob.type || 'audio/mp3').split(';')[0]; }
-        if (b64.length > 19e6) throw new Error('El audio es demasiado largo. Graba en varios trozos de menos de 8 minutos.');
-        runJobInView(v, 'voz', 'Receta por voz', { b64, mime }, 'Escuchando el audio y escribiendo la receta…');
-      } catch (e) { fail(e, () => App.render()); }
-    };
-    $('#rec', v).onclick = async () => {
-      const btn = $('#rec', v);
-      if (!recording) {
-        try { await Recorder.start(); } catch { toast('Permite el uso del micrófono para grabar'); return; }
-        recording = true; btn.classList.add('rec'); btn.innerHTML = ICON.stop;
-        $('#hint', v).textContent = 'Grabando… toca para terminar';
-        timer = setInterval(() => { const c = $('#clock', v); if (c) c.textContent = fmtTime((Date.now() - Recorder.started) / 1000); }, 500);
-      } else {
-        clearInterval(timer); recording = false;
-        process(await Recorder.stop());
-      }
-    };
-    $('#file', v).onchange = (e) => e.target.files[0] && process(e.target.files[0]);
-    return;
-  }
+  if (mode === 'voz') { history.replaceState(null, '', '#/nueva'); v.innerHTML = ''; setTimeout(() => { App.render(); VozPop.open({ tipo: 'receta_nueva' }); }, 0); return; } // el mismo micrófono de toda la app
   location.hash = '#/nueva';
 }
 

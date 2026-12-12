@@ -239,6 +239,15 @@ const GHome = {
     catch { vistas[t.id] = { t: nowISO(), n: (vistas[t.id]?.n || 0) + 1 }; return null; } // se vuelve a intentar en la próxima revisión (hasta 3 veces)
     vistas[t.id] = { t: nowISO(), hecho: true };
     if (claim.ya) return { otro: true }; // otro móvil se ha adelantado
+    // descongelar sin decir cuánto: solo lo que pide el menú (o una comida), no todo el paquete
+    for (const c of cambios) {
+      if (c.accion !== 'descongelar' || c.cantidad != null || parseNum(c.piezas) > 0) continue;
+      const it = findInv(c.nombre, 'congelador'), vc = it && it.lugar === 'congelador' && vistaCantidad(it), sg = vc && sugerenciaDescongelar(it);
+      if (!sg) continue;
+      const pz = vc.peso && porPiezas(it) && piezasDe(it);
+      if (pz && !pz.unidades) { const paso = pasoPieza(it); c.piezas = Math.min(pz.n, Math.max(paso, Math.ceil(sg.q / (vc.total / pz.n) / paso) * paso)); } // el pescado, por piezas
+      else { c.cantidad = vc.peso ? sg.q : Math.round(sg.q * 100) / 100; c.unidad = vc.u; }
+    }
     const foto = ghFoto();
     cambios.forEach((c) => applyChange(c));
     if (compra.length) addTextsToShopping(compra, 'Google Home');

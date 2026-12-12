@@ -521,7 +521,7 @@ function viewMenu(v) {
       <button class="btn small secondary" id="aus-add">🧳 Alguien no come en casa</button></div>
     ${m ? `<div class="card" style="margin-top:12px"><div class="row"><span class="grow small">Salud media ${stars(avg('salud'))}</span><span class="small">Gusto niños ${stars(avg('gusto'), 'kid')}</span></div>${m.resumen ? `<p class="small" style="margin:8px 0 0">💡 ${esc(m.resumen)}</p>` : ''}
         ${compraW.length ? `<div class="compra-menu"><span class="small">🛒 Para este menú hay que comprar: <b>${esc(compraW.join(', '))}</b></span><button class="btn small secondary" id="falta-add">Añadir a la compra</button></div>` : conFalta ? '<p class="small" style="margin:8px 0 0">🏠 Todo con lo que hay en casa.</p>' : ''}</div>
-      <div class="menu-days">${m.dias.map((d, i) => `<div class="day ${d.fecha === todayStr() ? 'today' : ''}"><div class="dname">${esc(d.dia || '')} <span class="muted small">${fmtW(d.fecha)}</span></div>
+      <div class="menu-days">${m.dias.map((d, i) => `<div class="day ${d.fecha === todayStr() ? 'today' : ''}"><div class="dname">${esc(d.dia || '')} <span class="muted small">${fmtW(d.fecha)}</span>${sinCocinarDe(d.fecha) ? ' <span class="tag-sc">🍱 sin cocinar</span>' : ''}</div>
         ${['comida', 'cena'].map((k) => {
           const c = comensales(d.fecha, k);
           if (c.todos) return `<div class="meal fuera"><span class="mk">${k === 'comida' ? '☀️' : '🌙'}</span> <span class="small">🧳 Nadie ${k === 'comida' ? 'come' : 'cena'} en casa${c.nota ? ` · ${esc(c.nota)}` : ''}</span></div>`;
