@@ -103,7 +103,7 @@ const ghCompra = (xs) => (Array.isArray(xs) ? xs : []).map((t) => String(t || ''
 
 // Para deshacer: cómo estaban el inventario y la lista de la compra antes de aplicar una orden
 function ghFoto() {
-  return { inv: new Map((Shared.data.inventario || []).map((x) => [x.id, JSON.stringify(x)])), compra: new Set((Shared.data.compra || []).map((x) => x.id)), aus: new Set((Shared.data.ausencias || []).map((x) => x.id)) };
+  return { inv: new Map((Shared.data.inventario || []).map((x) => [x.id, JSON.stringify(x)])), compra: new Set((Shared.data.compra || []).map((x) => x.id)), aus: new Set((Shared.data.ausencias || []).map((x) => x.id)), con: new Set((Shared.data.consumo || []).map((x) => x.id)) };
 }
 function ghDiferencia(f) {
   const inv = [];
@@ -112,12 +112,13 @@ function ghDiferencia(f) {
     if (s == null) inv.push({ id: x.id, nuevo: true });
     else if (s !== JSON.stringify(x)) inv.push({ id: x.id, antes: JSON.parse(s) });
   }
-  return { inv, compra: (Shared.data.compra || []).filter((x) => !f.compra.has(x.id)).map((x) => x.id), aus: (Shared.data.ausencias || []).filter((x) => !f.aus.has(x.id)).map((x) => x.id) };
+  return { inv, compra: (Shared.data.compra || []).filter((x) => !f.compra.has(x.id)).map((x) => x.id), aus: (Shared.data.ausencias || []).filter((x) => !f.aus.has(x.id)).map((x) => x.id), con: f.con ? (Shared.data.consumo || []).filter((x) => !f.con.has(x.id)).map((x) => x.id) : [] };
 }
 function ghDeshacer(u) {
   for (const x of u.inv || []) { if (x.nuevo) Shared.remove('inventario', x.id); else Shared.upsert('inventario', { ...x.antes }); }
   for (const id of u.compra || []) Shared.remove('compra', id);
   for (const id of u.aus || []) Shared.remove('ausencias', id);
+  for (const id of u.con || []) Shared.remove('consumo', id); // lo gastado que se había apuntado
 }
 
 const GHome = {

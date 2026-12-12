@@ -73,6 +73,28 @@ const Fab = {
 };
 
 /* ---------- Dictado: voz del móvil a texto, o grabación para la IA ---------- */
+// En muchos Android el dictado no da trozos nuevos sino la frase entera cada vez («hemos», «hemos hecho»,
+// «hemos hecho unos»…). Si se pegan todos sale «hemos hemos hecho hemos hecho unos…»: aquí cada trozo que
+// repite el anterior y añade algo lo sustituye, y una repetición más corta se descarta.
+const ES_ANDROID = /android/i.test(navigator.userAgent);
+function juntarDictado(trozos, android = ES_ANDROID) {
+  const NUM = { un: '1', uno: '1', una: '1', dos: '2', tres: '3', cuatro: '4', cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9', diez: '10', once: '11', doce: '12', trece: '13', catorce: '14', quince: '15', dieciséis: '16', diecisiete: '17', dieciocho: '18', diecinueve: '19', veinte: '20', treinta: '30', cuarenta: '40', cincuenta: '50', cien: '100' };
+  // para comparar: sin mayúsculas ni signos, y «quince» igual que «15» (el dictado a veces cambia la palabra por la cifra)
+  const palabras = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean).map((w) => NUM[w] || w);
+  const empieza = (a, b) => b.length <= a.length && b.every((w, i) => a[i] === w); // ¿a empieza por b?
+  const out = [];
+  for (const t0 of trozos) {
+    const t = String(t0 || '').trim(), nw = palabras(t);
+    if (!nw.length) continue;
+    const prev = out.length ? palabras(out[out.length - 1]) : null;
+    if (prev && empieza(nw, prev)) out[out.length - 1] = t;              // repite lo anterior y añade algo
+    else if (prev && empieza(prev, nw)) continue;                         // repetición más corta: ya está
+    // Android: repite lo anterior corrigiendo la última palabra («hemos echo» → «hemos hecho unos», «quince» → «15»)
+    else if (android && prev && prev.length >= 2 && nw.length >= prev.length && empieza(nw, prev.slice(0, -1))) out[out.length - 1] = t;
+    else out.push(t);
+  }
+  return out.join(' ');
+}
 function dictado(mic, hint, ta, onAudio) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   let rec = null, listening = false, base = '', recording = false;
@@ -80,12 +102,13 @@ function dictado(mic, hint, ta, onAudio) {
   hint.textContent = idle;
   const stopSR = () => { listening = false; mic.classList.remove('rec'); mic.innerHTML = ICON.mic; hint.textContent = 'Toca para seguir hablando'; try { rec && rec.stop(); } catch {} };
   const startSR = () => {
-    rec = new SR(); rec.lang = 'es-ES'; rec.continuous = true; rec.interimResults = true;
+    // En Android el modo continuo repite trozos: allí se escucha frase a frase y al acabar cada una se vuelve a escuchar sola (onend)
+    rec = new SR(); rec.lang = 'es-ES'; rec.continuous = !ES_ANDROID; rec.interimResults = true;
     base = ta.value ? ta.value.trim() + ' ' : '';
     rec.onresult = (e) => {
-      let fin = '', tmp = '';
-      for (let k = 0; k < e.results.length; k++) { const t = e.results[k][0].transcript; if (e.results[k].isFinal) fin += t + ' '; else tmp += t; }
-      ta.value = (base + fin + tmp).trim();
+      const trozos = [];
+      for (let k = 0; k < e.results.length; k++) trozos.push(e.results[k][0].transcript);
+      ta.value = (base + juntarDictado(trozos)).trim();
     };
     rec.onerror = (e) => {
       // sin permiso, sin micrófono o sin internet: no reintentar en bucle

@@ -52,6 +52,7 @@ body {
   -webkit-font-smoothing: antialiased;
   padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom));
   -webkit-tap-highlight-color: transparent;
+  overflow-wrap: break-word; /* correos, enlaces y palabras largas se parten en vez de ensanchar la pantalla */
 }
 body.has-timerbar { padding-bottom: calc(var(--nav-h) + 58px + env(safe-area-inset-bottom)); }
 svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -80,7 +81,7 @@ img { max-width: 100%; display: block; }
 .sync-dot.error { background: #ff9a8f; }
 @keyframes pulse { 50% { opacity: .35; } }
 
-main { padding: 14px 14px 24px; max-width: 760px; margin: 0 auto; }
+main { padding: 14px 14px 24px; max-width: 760px; margin: 0 auto; overflow-x: clip; } /* nada puede ensanchar la pantalla ni hacer que se deslice de lado */
 
 .banner { background: var(--accent-soft); color: var(--text); padding: 10px 14px; font-size: 14px; display: flex; gap: 10px; align-items: center; }
 .banner button { margin-left: auto; }
@@ -175,8 +176,9 @@ input[type=checkbox] { width: 22px; height: 22px; min-height: 0; accent-color: v
 .tried.on .box { background: var(--ok); border-color: var(--ok); color: var(--surface); }
 .tried .box svg { width: 18px; height: 18px; stroke-width: 3; }
 
-.scaler { display: flex; align-items: center; gap: 10px; background: var(--accent-soft); border-radius: var(--radius); padding: 10px 12px; margin-top: 8px; font-size: 14px; }
+.scaler { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: var(--accent-soft); border-radius: var(--radius); padding: 10px 12px; margin-top: 8px; font-size: 14px; }
 .scaler input { width: 70px; text-align: center; font-weight: 700; }
+.scaler #reset { margin-left: auto; }
 
 .ing-list { list-style: none; margin: 0; padding: 0; }
 .ing-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -294,7 +296,7 @@ body.has-timerbar .actions-sticky { bottom: calc(var(--nav-h) + 66px); }
 
 .settings .card + .card { margin-top: 12px; }
 .settings h3 { font-size: 17px; margin-bottom: 6px; }
-.status-line { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.status-line { display: flex; align-items: center; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
 .status-line .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
 .status-line .dot.ok { background: var(--ok); }
 code.link { display: block; word-break: break-all; background: var(--surface-2); border-radius: 8px; padding: 8px; font-size: 12px; }
@@ -326,6 +328,8 @@ code.link { display: block; word-break: break-all; background: var(--surface-2);
 .star-pick button { font-size: 40px; line-height: 1; background: none; border: 0; color: var(--line); cursor: pointer; padding: 4px; }
 .star-pick button.on { color: #e3a631; }
 .chips.wrap { flex-wrap: wrap; overflow: visible; padding: 0; }
+/* En los grupos que se parten en varias filas, un chip largo también se parte en dos líneas en vez de ensanchar la pantalla */
+.chips.wrap .chip { white-space: normal; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .val { padding: 0 0 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
 .stars { color: #e3a631; font-size: 18px; letter-spacing: 1px; }
 .stars .off { color: var(--line); }
@@ -335,7 +339,7 @@ code.link { display: block; word-break: break-all; background: var(--surface-2);
 
 /* Planes, compra, nevera, tareas */
 .seg { display: flex; background: var(--surface-2); border-radius: 12px; padding: 4px; gap: 4px; margin-bottom: 12px; }
-.seg a { flex: 1; text-align: center; padding: 9px 4px; border-radius: 9px; text-decoration: none; color: var(--text); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.seg a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; padding: 9px 4px; border-radius: 9px; text-decoration: none; color: var(--text); font-size: 14px; font-weight: 600; white-space: nowrap; }
 .seg a.on { background: var(--surface); box-shadow: var(--shadow); color: var(--accent-2); }
 .day { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px; margin-top: 10px; }
 .day.today { outline: 2px solid var(--accent); }
@@ -369,7 +373,7 @@ input[type=range] { accent-color: var(--accent); min-height: 0; padding: 0; bord
 .alert-card { border-left: 5px solid #d9822b; display: block; text-decoration: none; color: var(--text); margin-bottom: 12px; }
 .alert-card b { display: block; margin-bottom: 4px; }
 .al-row { padding: 6px 0; border-top: 1px solid var(--line); }
-.inv-cols { display: grid; gap: 12px; margin-top: 12px; }
+.inv-cols { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; }
 .inv-sec h3 { font-size: 17px; margin-bottom: 6px; }
 .inv { list-style: none; padding: 0; margin: 0; }
 .inv li { display: flex; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
@@ -521,6 +525,9 @@ details.adv h3 { margin-top: 8px; font-size: 16px; }
 .home-alert .al-head { margin-bottom: 2px; }
 .home-alert .al-head b { margin: 0; }
 .al-row { align-items: center; gap: 8px; transition: opacity .2s ease; }
+/* el texto del aviso necesita sitio: si no cabe junto a los botones, los botones bajan juntos a la línea de abajo, a la derecha */
+.al-row > .grow { flex: 1 1 10em; min-width: 0; }
+.al-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .al-row.hecho { opacity: .25; }
 .tick-btn { flex: 0 0 34px; width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--ok); background: transparent; color: var(--ok); font: 700 17px/1 system-ui, sans-serif; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .tick-btn:active, .al-row.hecho .tick-btn { background: var(--ok); color: #fff; }
@@ -595,3 +602,15 @@ body.vozpop-on .fab-mic { display: none; }
 .bienvenida { border-left: 5px solid var(--accent); }
 #view > .bienvenida { margin-bottom: 12px; }
 .bienvenida .row { justify-content: space-between; }
+
+/* Bienvenida: la olla del icono, sin el fondo verde, 1 segundo al abrir la app.
+   La quita app.js; si algo fallara, se va sola a los 2,5 s. */
+#splash { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: var(--bg); animation: splash-fuera .35s ease 2.5s forwards; }
+#splash img { width: min(46vw, 210px); height: auto; filter: drop-shadow(0 8px 12px rgba(90, 70, 40, .16)); animation: splash-olla .55s cubic-bezier(.2, .9, .3, 1.25) both; }
+#splash.fuera { animation: splash-fuera .35s ease forwards; pointer-events: none; }
+@keyframes splash-olla { from { transform: scale(.8); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes splash-fuera { to { opacity: 0; visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { #splash img { animation: none; } }
+
+/* Ritmo de consumo en la ficha del producto */
+.ritmo-ficha { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); }

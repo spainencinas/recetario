@@ -13,7 +13,7 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/\p{D
 
 /* ---------------- Datos compartidos (se guardan en OneDrive: _datos.json) ---------------- */
 const Shared = {
-  data: Object.assign({ categorias: DEFAULT_CATS.slice(), catMod: '', eventos: [], compra: [], familia: [], menus: [], ausencias: [], avisos: [], salud: { nivel: 2.5, auto: true, objetivo: 4.5 }, saludMod: '' }, ls.get('shared', {})),
+  data: Object.assign({ categorias: DEFAULT_CATS.slice(), catMod: '', eventos: [], compra: [], familia: [], menus: [], ausencias: [], avisos: [], consumo: [], salud: { nivel: 2.5, auto: true, objetivo: 4.5 }, saludMod: '' }, ls.get('shared', {})),
   dirty: ls.get('shared_dirty', false),
   persist() { ls.set('shared', this.data); },
   touch() { this.persist(); this.dirty = true; ls.set('shared_dirty', true); Sync.soon(); },
@@ -32,13 +32,14 @@ const Shared = {
   remove(k, id) { const it = (this.data[k] || []).find((x) => x.id === id); if (it) { it._del = true; it.mod = nowISO(); this.touch(); } },
   merge(remote) {
     const d = this.data;
-    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets', 'ausencias', 'avisos']) {
+    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets', 'ausencias', 'avisos', 'consumo']) {
       const map = new Map((d[k] || []).map((x) => [x.id, x]));
       for (const r of remote[k] || []) { const l = map.get(r.id); if (!l || (r.mod || '') > (l.mod || '')) map.set(r.id, r); }
       // limpiar borrados antiguos
       const limit = new Date(Date.now() - 30 * 864e5).toISOString();
       d[k] = [...map.values()].filter((x) => !(x._del && (x.mod || '') < limit));
     }
+    if (typeof Consumo !== 'undefined') Consumo.podar(); // lo gastado hace más de 4 meses no vuelve del otro móvil
     if ((remote.catMod || '') > (d.catMod || '')) { d.categorias = remote.categorias || d.categorias; d.catMod = remote.catMod; }
     if ((remote.saludMod || '') > (d.saludMod || '')) { d.salud = remote.salud || d.salud; d.saludMod = remote.saludMod; }
     if ((remote.cfgMod || '') > (d.cfgMod || '')) { d.cfg = Object.assign({}, d.cfg, remote.cfg || {}); d.cfgMod = remote.cfgMod; }
@@ -103,7 +104,7 @@ Nivel de "saludable" pedido: ${nivel} sobre 5 (1 = lo que más les gusta aunque 
 Qué significa este nivel para los 14 platos de la semana: ${nivelTexto(nivel)}
 Cúmplelo de verdad y puntúa cada plato con honestidad en "salud" (1 = comida rápida, frita o precocinada; 3 = comida casera normal; 5 = verdura, legumbre o pescado hechos de forma muy sana): la media debe quedar en ${nivel} (más o menos medio punto).
 Creatividad pedida: ${crea} sobre 5 (1 = solo con lo que hay en casa, 5 = muy creativo aunque haya que comprar). Qué significa: ${CREATIVIDAD_IA[crea]}${crea <= 2 ? ' Lo primero es usar lo que hay en casa; el nivel de saludable, todo lo que permita lo que hay.' : ''}${Shared.list('inventario').length < 5 ? ' El inventario apenas está apuntado: cuenta con una despensa normal de casa (pasta, arroz, legumbres, huevos, patatas, cebolla, tomate, conservas y congelados básicos).' : ''}
-En cada plato pon en "falta" lo que habría que comprar para hacerlo (vacío si se hace con lo que hay en el inventario; no cuentes sal, aceite, especias, harina ni azúcar).
+En cada plato pon en "falta" lo que habría que comprar para hacerlo (vacío si se hace con lo que hay en el inventario; no cuentes sal, aceite, especias, harina ni azúcar) y en "usa" los productos del inventario que gasta, con su nombre del inventario.
 El objetivo es cambiar poco a poco los hábitos del hogar hacia una dieta más sana sin que los niños lo rechacen: mezcla platos que les encantan con versiones más sanas (ej. hamburguesa casera de ternera con pan integral y ensalada en vez de comida rápida), introduce verdura, legumbre y pescado de forma gradual y escondida si hace falta, y mantén algún capricho controlado.
 Usa recetas del recetario cuando encajen (indica su id) y propone otras cuando no.
 ${opiniones.length ? 'Opiniones de semanas anteriores: ' + opiniones.join('; ') + '.' : ''}
@@ -112,10 +113,10 @@ Recetario: ${JSON.stringify(recetarioResumen())}
 Para cada plato puntúa "salud" (1-5) y "gusto" de los niños (1-5) y da un "truco" corto (cómo hacerlo más sano o más atractivo para los niños).
 Devuelve SOLO JSON:
 {"resumen": "2 frases sobre el enfoque de esta semana y el pequeño paso hacia lo saludable",
- "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "...", "descongelar": "", "falta": []}, "cena": {...}}]}`;
+ "dias": [{"dia": "Lunes", "comida": {"titulo": "...", "id": "id del recetario o null", "salud": 3, "gusto": 4, "truco": "...", "descongelar": "", "falta": [], "usa": []}, "cena": {...}}]}`;
     // si el menú no encaja con el nivel pedido o pide comprar demasiado, se le pide una vez que lo corrija
     const desde = Math.max(0, Math.round((new Date(todayStr() + 'T12:00:00') - new Date(semana + 'T12:00:00')) / 864e5));
-    const revisar = (r) => [...revisarNivel(r, nivel, { sin: crea <= 2 ? gruposQueNoHay() : {} }), ...revisarCompra(r, crea, desde)];
+    const revisar = (r) => [...revisarNivel(r, nivel, { sin: crea <= 2 ? gruposQueNoHay() : {} }), ...revisarCompra(r, crea, desde), ...(typeof Consumo !== 'undefined' ? Consumo.revisar(r, semana, desde) : [])];
     const res = await this.call([{ text: prompt }], { timeout: 120000 });
     const fallos = revisar(res);
     if (!fallos.length) return res;
@@ -451,7 +452,8 @@ function stars(n, cls = '') { n = Math.round(n || 0); return `<span class="stars
 function saveMenu(input, res) {
   if (!Array.isArray(res?.dias) || !res.dias.length) throw new Error('no ha llegado ningún día');
   const prevM = Shared.get('menus', 'm' + input.semana);
-  const plato = (c) => (c && c.titulo ? { ...c, falta: (Array.isArray(c.falta) ? c.falta : []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 6) } : null);
+  const lista = (xs, n) => (Array.isArray(xs) ? xs : []).map((x) => String(x || '').trim()).filter(Boolean).slice(0, n);
+  const plato = (c) => (c && c.titulo ? { ...c, falta: lista(c.falta, 6), usa: lista(c.usa, 8) } : null);
   const m = { id: 'm' + input.semana, semana: input.semana, nivel: input.nivel, resumen: res.resumen || '', dias: res.dias.slice(0, 7).map((d, i) => ({ fecha: addDays(input.semana, i), dia: d.dia || DIAS_SEMANA[i], comida: plato(d.comida), cena: plato(d.cena) })) };
   if (input.jobKey) m.job = input.jobKey;
   if (prevM) m.dias.forEach((d, i) => ['comida', 'cena'].forEach((k) => { const o = prevM.dias[i]?.[k]; if (o && d[k] && o.titulo === d[k].titulo && o.voto) d[k].voto = o.voto; }));
@@ -512,7 +514,7 @@ function viewMenu(v) {
       <label class="row small" style="gap:8px"><input type="checkbox" id="auto" ${sal.auto ? 'checked' : ''}> Subir medio punto de salud cada semana (hasta ${sal.objetivo || 4.5} ★) para cambiar el hábito poco a poco</label>
       <input id="extra" placeholder="Peticiones (opcional): poco tiempo el martes, cena ligera…">
       <a class="small" href="#/ajustes" style="color:var(--muted)">🍲 Costumbres: ${esc((Shared.cfg ? Shared.cfg().patrones : []).join(' · ') || 'ninguna')} <u>editar</u></a>
-      <a class="small" href="#/ajustes" style="color:var(--muted)">🧺 Creatividad ${puntos(creatividad())}: ${esc(CREATIVIDAD[creatividad()].split(':')[0])} <u>cambiar</u></a>
+      <a class="small" href="#/ajustes" style="color:var(--muted)">🧺 Creatividad ${puntos(creatividad())}: ${esc(CREATIVIDAD[creatividad()].split(':')[0])} <u>cambiar</u></a>${typeof Consumo !== 'undefined' ? Consumo.lineaMenu() : ''}
       <button class="btn btn-big" id="gen" ${running ? 'disabled' : ''}>${genTxt}</button>
       ${!running && m && faltan.length && !faltan.includes(semana) ? `<button class="btn secondary small" id="regen">🔄 Rehacer el menú de ${nombreW(semana)}</button>` : ''}
       ${!Gemini.key() ? '<p class="muted small">Necesita la clave de Gemini (Ajustes).</p>' : ''}

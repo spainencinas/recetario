@@ -370,8 +370,8 @@ const CAMBIOS_REGLAS = `Devuelve SOLO JSON: {"cambios": [{"accion": "añadir|gas
 Reglas:
 - Si se refiere a algo que ya está en el inventario, usa exactamente ese nombre.
 - "añadir": lo que se ha comprado o traído. Estima una caducidad razonable desde hoy: carne y pescado frescos 2-3 días, verdura 5-7, fruta 5-10, leche abierta 4, yogures 15, huevos 20, congelado 90 días, despensa sin fecha salvo que la digan.
-- "gastar": se ha usado una parte (pon la cantidad usada) o todo (cantidad null).
-- "quitar": se ha tirado o ya no queda.
+- "gastar": se ha usado una parte (pon la cantidad usada) o todo (cantidad null), también «se ha acabado» o «ya no queda».
+- "quitar": se ha tirado, se ha estropeado o estaba mal apuntado.
 - "congelar" / "descongelar": cambia de sitio. Si dice cuánto («he sacado 500 g de salmón»), pon esa cantidad.
 - Piezas: el pescado y la carne se compran a peso pero se usan por piezas. Si cuenta piezas («media lubina», «3 de salmón», «4 croquetas», «2 pechugas»), pon "piezas" con ese número (media = 0.5) y deja "cantidad" a null; vale para "descongelar", "congelar" y "gastar". Al "añadir" pescado o carne, si se sabe cuántas piezas son (2 lubinas, 6 rodajas de salmón, una bolsa de 20 croquetas), pon también "piezas".
 - "ajustar": la cantidad total que queda ahora.
@@ -411,6 +411,7 @@ ${recipePrompt().replace(/^Eres[^\n]*\n/, '').replace(/Devuelve SOLO un objeto J
     const prompt = `Eres un cocinero casero práctico en España. Hoy es ${todayStr()}. ${temporadaTexto()}
 ${inventarioTexto()}
 Prioridad: que no se tire nada. Propón recetas para gastar primero lo fresco que caduca antes (o di qué conviene congelar ya).
+${Consumo.resumenIA()}
 ${familiaTexto()}
 Recetario: ${JSON.stringify(recetarioResumen())}
 Devuelve SOLO JSON:
@@ -460,6 +461,7 @@ Devuelve SOLO JSON: {"lista": [{"texto": "Leche entera · 1 brik de 1 L", "secci
       input.extra,
       temporadaTexto(),
       inventarioTexto() + ' Prioriza gastar lo fresco que caduca antes.',
+      Consumo.textoMenu(input.semana),
       `Costumbres de la casa que debes respetar: ${Shared.cfg().patrones.join('; ') || 'ninguna'}.`,
       r ? `En casa se comen unas ${fmtNum(r)} raciones por comida.` : '',
       quienComeTexto(input.semana),
@@ -509,7 +511,7 @@ function viewInventory(v, [mode]) {
     <a class="btn btn-big ticket-btn" href="#/inventario/ticket">🧾 Foto del ticket de la compra</a>
     <div class="row" style="margin-top:8px"><a class="btn secondary grow" href="#/inventario/fotos">📷 Fotos</a><button class="btn secondary grow" id="casero">🏠 Casero</button><button class="btn secondary grow" id="add">+ Añadir</button></div>
     ${al.length ? `<div class="card alert-card" style="margin-top:12px"><b>⚠ Avisos</b>${al.map((a) => `<div class="row al-row"><span class="grow small">${esc(a.txt)}</span>
-      ${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">Gastado</button>` : ''}${avisoTick(a)}</div>`).join('')}
+      <span class="al-acts">${a.tipo === 'caduca' ? `<button class="btn small secondary" data-frz="${a.it.id}">❄️ Congelar</button><button class="btn small secondary" data-use="${a.it.id}">Gastado</button>` : ''}${avisoTick(a)}</span></div>`).join('')}
       ${Gemini.key() ? '<button class="btn small" id="gastar" style="margin-top:8px">✨ ¿Qué cocino para gastarlo?</button>' : ''}</div>` : ''}
     <div class="inv-cols">${Object.entries(LUGARES).map(([k, label]) => {
       const items = L.filter((i) => i.lugar === k).sort((a, b) => (a.caduca || '9999').localeCompare(b.caduca || '9999') || a.nombre.localeCompare(b.nombre, 'es'));
@@ -523,13 +525,14 @@ function viewInventory(v, [mode]) {
   $('#casero', v).onclick = () => caseroSheet();
   $$('[data-one]', v).forEach((b) => b.onclick = () => {
     const it = Shared.get('inventario', b.dataset.one), antes = { ...it };
+    const ev = Consumo.registrar(it, 1, toBase(1, it.unidad, it.nombre)?.base || 'ud');
     it.cantidad = Math.max(0, (it.cantidad || 1) - 1); Shared.upsert('inventario', it); App.render(true);
-    toast(`${it.nombre}: ${it.cantidad === 1 ? 'queda' : 'quedan'} ${fmtNum(it.cantidad)} ${it.unidad || ''}`.trim(), { label: 'Deshacer', fn: () => { Shared.upsert('inventario', antes); App.render(true); } });
+    toast(`${it.nombre}: ${it.cantidad === 1 ? 'queda' : 'quedan'} ${fmtNum(it.cantidad)} ${it.unidad || ''}`.trim(), { label: 'Deshacer', fn: () => { Consumo.deshacer(ev); Shared.upsert('inventario', antes); App.render(true); } });
   });
   $$('[data-ed]', v).forEach((li) => li.onclick = (e) => { if (e.target.closest('button')) return; invSheet(Shared.get('inventario', li.dataset.ed)); });
   $$('[data-frz]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.frz); it.lugar = 'congelador'; it.caduca = addDays(todayStr(), 90); Shared.upsert('inventario', it); toast(`❄️ ${it.nombre} al congelador. Ponle la fecha en la bolsa.`); App.render(true); });
   $$('[data-thaw]', v).forEach((b) => b.onclick = () => descongelarSheet(Shared.get('inventario', b.dataset.thaw)));
-  $$('[data-use]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.use); Shared.remove('inventario', it.id); toast(`${it.nombre} gastado`, { label: 'Deshacer', fn: () => { it._del = false; Shared.upsert('inventario', it); App.render(true); } }); App.render(true); });
+  $$('[data-use]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.use); const ev = Consumo.registrarTodo(it); Shared.remove('inventario', it.id); toast(`${it.nombre} gastado`, { label: 'Deshacer', fn: () => { Consumo.deshacer(ev); it._del = false; Shared.upsert('inventario', it); App.render(true); } }); App.render(true); });
   const gastar = () => { if (!Gemini.key()) return (location.hash = '#/ajustes'); Jobs.start('gastar', 'Ideas para gastar lo que hay', {}); toast('Pensando recetas para gastar lo que hay… te aviso'); };
   $('#gastar', v) && ($('#gastar', v).onclick = gastar);
   $('#gastar2', v) && ($('#gastar2', v).onclick = gastar);
@@ -564,6 +567,7 @@ function invSheet(it) {
     <div class="seg small-seg">${Object.entries(LUGARES).map(([k, l]) => `<a href="javascript:void 0" data-lg="${k}" class="${it.lugar === k ? 'on' : ''}">${l}</a>`).join('')}</div>
     <label class="field"><span>Caduca</span><input id="ic" type="date" value="${esc(it.caduca || '')}"></label>
     <div class="chips wrap">${[['+2 días', 2], ['+5 días', 5], ['+1 semana', 7], ['+1 mes', 30], ['+3 meses', 90], ['Sin fecha', 0]].map(([l, d]) => `<button class="chip" data-d="${d}">${l}</button>`).join('')}</div>
+    ${!nuevo ? `<div class="ritmo-ficha">${Consumo.fichaHTML(it)}</div>` : ''}
     <div class="row" style="margin-top:8px">${!nuevo ? `<button class="btn danger" id="idel">${ICON.trash}</button>` : ''}<button class="btn secondary" id="ix">Cancelar</button><button class="btn grow" id="iok">Guardar</button></div></div>`;
   document.body.appendChild(box);
   const close = () => box.remove();
@@ -663,15 +667,17 @@ function applyChange(c) {
     const n = parseNum(c.piezas), pz = piezasDe(it), b = toBase(it.cantidad, it.unidad, it.nombre);
     if (!pz) return; // no se sabe cuántas piezas son: mejor no tocarlo
     const resto = Math.round((pz.n - n) * 100) / 100;
-    if (resto <= 0) { Shared.remove('inventario', it.id); return; }
+    if (resto <= 0) { Consumo.registrarTodo(it); Shared.remove('inventario', it.id); return; }
     if (pz.unidades) c = { ...c, cantidad: n, unidad: it.unidad };
     else if (b && b.q > 0) { c = { ...c, cantidad: (b.q * n) / pz.n, unidad: b.base }; it.piezas = resto; }
-    else { it.piezas = resto; Shared.upsert('inventario', it); return; }
+    else { Consumo.registrar(it, n, 'u:pieza'); it.piezas = resto; Shared.upsert('inventario', it); return; }
   }
+  // lo gastado se apunta para aprender a qué ritmo se gasta cada cosa (lo tirado no cuenta)
+  if (acc === 'gastar' && c.cantidad == null) Consumo.registrarTodo(it);
   if (acc === 'quitar' || (acc === 'gastar' && c.cantidad == null)) { Shared.remove('inventario', it.id); return; }
   if (acc === 'gastar') {
     const b1 = toBase(it.cantidad, it.unidad, it.nombre), b2 = toBase(c.cantidad, c.unidad, c.nombre);
-    if (b1 && b2 && b1.base === b2.base) { const left = b1.q - b2.q; if (left <= 0.0001) Shared.remove('inventario', it.id); else { Object.assign(it, fromBase(left, b1.base)); Shared.upsert('inventario', it); } }
+    if (b1 && b2 && b1.base === b2.base) { Consumo.registrar(it, Math.min(b1.q, b2.q), b1.base); const left = b1.q - b2.q; if (left <= 0.0001) Shared.remove('inventario', it.id); else { Object.assign(it, fromBase(left, b1.base)); Shared.upsert('inventario', it); } }
     return;
   }
   if (acc === 'ajustar') { if (c.cantidad === 0) Shared.remove('inventario', it.id); else { it.cantidad = c.cantidad; if (c.unidad) it.unidad = c.unidad; Shared.upsert('inventario', it); } return; }
@@ -1005,7 +1011,7 @@ function consumeRecipe(r, factor) {
   for (const i of r.ingredientes) {
     const it = findInv(i.nombre); if (!it) continue;
     const b1 = toBase(it.cantidad, it.unidad, it.nombre), b2 = toBase(Tandas.totalQty(i, factor, pl), i.unidad, i.nombre);
-    if (b1 && b2 && b1.base === b2.base) { const left = b1.q - b2.q; rows.push({ it, left: left > 0.0001 ? fromBase(left, b1.base) : null, txt: left > 0.0001 ? `quedan ${fmtNum(fromBase(left, b1.base).cantidad)} ${fromBase(left, b1.base).unidad}` : 'se acaba' }); }
+    if (b1 && b2 && b1.base === b2.base) { const left = b1.q - b2.q; rows.push({ it, gasto: { q: Math.min(b1.q, b2.q), base: b1.base }, left: left > 0.0001 ? fromBase(left, b1.base) : null, txt: left > 0.0001 ? `quedan ${fmtNum(fromBase(left, b1.base).cantidad)} ${fromBase(left, b1.base).unidad}` : 'se acaba' }); }
     else rows.push({ it, left: 'keep', txt: '¿se ha acabado?', ask: true });
   }
   const box = document.createElement('div');
@@ -1020,6 +1026,7 @@ function consumeRecipe(r, factor) {
   $('#cok', box) && ($('#cok', box).onclick = () => {
     $$('[data-r]', box).filter((c) => c.checked).forEach((c) => {
       const x = rows[+c.dataset.r];
+      if (x.gasto && x.left) Consumo.registrar(x.it, x.gasto.q, x.gasto.base); else Consumo.registrarTodo(x.it);
       if (x.left && x.left !== 'keep') { Object.assign(x.it, x.left); Shared.upsert('inventario', x.it); } else Shared.remove('inventario', x.it.id);
     });
     close(); toast('Inventario actualizado');

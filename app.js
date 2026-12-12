@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.7.0';
+const APP_VERSION = '2.8.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -620,6 +620,12 @@ const Sync = {
   },
 };
 
+// Bienvenida: la olla del icono se ve 1 segundo desde que se abre la app (o hasta que la app está lista) y se va
+function quitarBienvenida() {
+  const s = document.getElementById('splash');
+  if (!s) return;
+  setTimeout(() => { s.classList.add('fuera'); setTimeout(() => s.remove(), 400); }, Math.max(0, 1000 - performance.now()));
+}
 function showBanner(text, btn, fn) {
   const b = $('#banner');
   b.innerHTML = `<span>${esc(text)}</span>` + (btn ? `<button class="btn small">${esc(btn)}</button>` : '');
@@ -1006,6 +1012,7 @@ const App = {
     Timers.render(); updateCookCount();
     setInterval(() => Timers.tick(), 500);
     this.render();
+    quitarBienvenida();
     if (!Auth.connected() || !Folder.get()) {
       // Sin carpeta todavía, la pantalla principal ya da la bienvenida (pegar una invitación o empezar el tuyo)
       if (!ls.get('hide_od_banner') && Folder.get()) showBanner('Conecta OneDrive para guardar y compartir las recetas.', 'Conectar', () => (location.hash = '#/ajustes'));
