@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.7.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -458,7 +458,10 @@ const Folder = {
   path() { const f = this.get(); return `/drives/${f.driveId}/items/${f.id}`; },
   async fromLink(link) {
     const enc = 'u!' + btoa(unescape(encodeURIComponent(link.trim()))).replace(/=+$/, '').replace(/\//g, '_').replace(/\+/g, '-');
-    const it = await gjson(`/shares/${enc}/driveItem`);
+    // «redeemSharingLink»: la cuenta que abre el enlace (p. ej. la de tu pareja) se queda con acceso fijo a la carpeta
+    let it;
+    try { it = await gjson(`/shares/${enc}/driveItem`, { headers: { Prefer: 'redeemSharingLink' } }); }
+    catch (e) { if (e.needLogin) throw e; it = await gjson(`/shares/${enc}/driveItem`); }
     const ref = it.remoteItem || it;
     const driveId = ref.parentReference?.driveId || it.parentReference?.driveId;
     if (!it.folder && !ref.folder) throw new Error('El enlace no es de una carpeta');
@@ -1004,7 +1007,8 @@ const App = {
     setInterval(() => Timers.tick(), 500);
     this.render();
     if (!Auth.connected() || !Folder.get()) {
-      if (!ls.get('hide_od_banner')) showBanner('Conecta OneDrive para guardar y compartir las recetas.', 'Conectar', () => (location.hash = '#/ajustes'));
+      // Sin carpeta todavía, la pantalla principal ya da la bienvenida (pegar una invitación o empezar el tuyo)
+      if (!ls.get('hide_od_banner') && Folder.get()) showBanner('Conecta OneDrive para guardar y compartir las recetas.', 'Conectar', () => (location.hash = '#/ajustes'));
       Sync.setState('off', 'Sin OneDrive');
     } else Sync.run();
   },
@@ -1034,7 +1038,7 @@ const App = {
     $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', nueva: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'inventario', imprimir: 'lista', voz: 'lista' }[this.route] || this.route)));
     const fn = {
       lista: viewList, receta: viewRecipe, editar: viewEditor, nueva: viewAdd, cocina: viewCook,
-      temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint, googlehome: viewGoogleHome,
+      temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint, googlehome: viewGoogleHome, unirse: viewUnirse,
       historial: viewHistory, valorar: viewRate,
       planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, inventario: viewInventory, categorias: viewCategories, tareas: viewJobs, voz: viewVoice,
     }[this.route] || viewList;
@@ -1057,6 +1061,7 @@ function viewList(v) {
   const cats = Shared.cats().filter((c) => all.some((r) => r.categoria === c));
   if (all.some((r) => !r.categoria)) cats.push('Sin categoría');
   v.innerHTML = `
+    ${typeof bienvenidaHTML === 'function' ? bienvenidaHTML() : ''}
     ${typeof avisosHTML === 'function' ? avisosHTML() : ''}
     <div class="row home-actions">
       <a class="btn secondary grow" href="#/nueva">+ Añadir receta</a>

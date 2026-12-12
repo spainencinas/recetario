@@ -1,9 +1,11 @@
 # Recetario
 
-App para el móvil y la tableta (Android) con las recetas de casa.
+App para el móvil y la tableta (Android y iPhone) con las recetas de casa.
 
 **Dirección para instalarla:** https://spainencinas.github.io/recetario/
-(Chrome → ⋮ → Instalar aplicación)
+(Android: Chrome → ⋮ → Instalar aplicación · iPhone: Safari → Compartir → Añadir a pantalla de inicio)
+
+**Para otro móvil de la familia:** Ajustes → «👩‍❤️‍👨 Invitar a alguien de la familia» → se envía el enlace por WhatsApp (o se escanea el QR). En su móvil solo hay que entrar con Microsoft: se conecta solo al recetario compartido, recibe la clave de la IA (si se marca) y ofrece instalar la app. En iPhone: copiar la invitación, añadir a la pantalla de inicio y, dentro de la app, «Pegar la invitación».
 
 ## Qué hace
 - **Un solo micrófono, en una ventana emergente** (botón flotante en todas las pantallas): se abre encima de la pantalla en la que estás, sin cambiar de página. Dices lo que quieres —«he comprado leche», «el jueves cenamos pizza», «a las lentejas ponles menos sal», «añade pan a la compra», «temporizador de 10 minutos», «para Nochebuena somos 20»— y detecta el tema (inventario, recetas, menú, compra…) y lo convierte en acciones que revisas antes de hacerlas. Sabe desde qué pantalla hablas (la receta abierta, el inventario, la compra, el menú…), sirve para dictar una receta nueva (también subiendo un audio) y para **enseñar a la IA** gustos, alergias, lo que come cada uno, costumbres de la casa y trucos de cada receta. **La app habla** (se puede silenciar con 🔈) y tiene un modo **charla para conoceros**: te pregunta qué le gusta y qué no a cada uno, por qué hacéis varias comidas distintas, qué días no se cocina… y al final enseña lo aprendido para guardarlo.
@@ -22,7 +24,7 @@ App para el móvil y la tableta (Android) con las recetas de casa.
 - **Google Home:** «Ok Google, añade una tarea: berenjenas al frigorífico» (o «hemos gastado la leche», «apunta tomates en la lista de la compra»). El Recetario recoge la tarea de Google Tasks al abrirse y cada pocos minutos, cambia el inventario o la compra y la marca como hecha; los recordatorios normales no se tocan y todo se puede deshacer. Se conecta una vez en Ajustes → Google Home.
 - **Lista de la compra → inventario:** «Seleccionar varios» para eliminar o añadir al inventario varios artículos a la vez, y «Añadir lo comprado al inventario». Se colocan solos en nevera, congelador o despensa (con la IA, o con un cálculo propio si no hay clave) y salen de la lista; «Deshacer todo» los devuelve.
 - **Tandas:** si se piden muchas raciones y no caben de una vez, la receta se reparte en tandas de Thermomix (una detrás de otra) o en varias ollas de tamaño normal de casa. La capacidad se calcula con los ingredientes y se puede corregir en cada receta. El modelo de Thermomix y las ollas de casa se configuran en Ajustes.
-- Todo se guarda en OneDrive (Documentos IA › Recetario) y se comparte con la familia.
+- Todo se guarda en OneDrive (Documentos IA › Recetario) y se comparte con la familia: con una **invitación** (enlace o QR) otro móvil queda conectado entrando solo con Microsoft.
 
 ## Publicar una versión nueva
 Subir los archivos a este repositorio. La app avisa sola con «Hay una versión nueva».
@@ -35,3 +37,4 @@ Subir los archivos a este repositorio. La app avisa sola con «Hay una versión 
 - Google Home (`googlehome.js`): un script de Google Apps Script en la cuenta de la familia (aplicación web, «ejecutar como yo») hace de puente con Google Tasks: lista las tareas pendientes, las marca como hechas o las reabre. La URL se guarda solo en el móvil; solo las tareas que hablan de la cocina pasan a Gemini, que decide si son órdenes o recordatorios. Antes de aplicar una orden se marca como hecha en Google, así otro móvil no la repite.
 - Tandas (`tandas.js`): `porTanda` en la receta = raciones que caben de una vez (vacío = se calcula); en ajustes, `thermomix` (litros del vaso, 0 = no hay) y `ollas` (litros de cada olla).
 - La clave de Gemini y la sesión de Microsoft se guardan solo en cada móvil.
+- Invitación (`invitar.js`): `#/unirse/<código>`, donde el código es el JSON `{ l: enlace de la carpeta compartida, k: clave de Gemini (opcional) }` en base64url; va en el `#` de la dirección, así que no llega a ningún servidor. Tras volver de Microsoft se abre la misma pantalla y se conecta con `/shares/…/driveItem` y la cabecera `Prefer: redeemSharingLink` (la cuenta invitada se queda con acceso fijo a la carpeta). El QR lo dibuja `qrcode.js` (qrcode-generator de Kazuhiko Arase, licencia MIT). En iPhone la app instalada no comparte datos con Safari, por eso allí la invitación se copia y se pega dentro de la app.

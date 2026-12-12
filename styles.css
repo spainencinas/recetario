@@ -584,3 +584,14 @@ body.vozpop-on .fab-mic { display: none; }
 .rec-btn.mini { width: 52px; height: 52px; flex: 0 0 52px; }
 .rec-btn.mini svg { width: 24px; height: 24px; }
 .tag-sc { font-size: 12px; font-weight: 600; background: var(--surface-2); border-radius: 999px; padding: 1px 8px; margin-left: 4px; }
+
+/* Invitar a la familia e instalar */
+.qr { display: flex; justify-content: center; }
+.qr svg { width: min(240px, 68vw); height: auto; border-radius: 12px; }
+.inv-key { align-items: flex-start; flex-wrap: nowrap; }
+.inv-key input { flex: none; margin: 0; }
+.paso { border-left: 5px solid var(--surface-2); }
+.paso.ok { border-left-color: var(--ok); }
+.bienvenida { border-left: 5px solid var(--accent); }
+#view > .bienvenida { margin-bottom: 12px; }
+.bienvenida .row { justify-content: space-between; }

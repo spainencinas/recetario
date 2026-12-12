@@ -1247,6 +1247,7 @@ function viewSettings(v) {
   const r = racionesCasa();
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
   v.innerHTML = `<div class="settings">
+    ${App.instalar && !instalada() ? '<div class="card stack bienvenida"><b>📲 Instala el Recetario en este móvil</b><p class="small" style="margin:0">Tendrás su icono en la pantalla de inicio y se abrirá como una app más.</p><button class="btn" id="inst">Instalar</button></div>' : ''}
     <div class="card stack">
       <h3>👨‍👩‍👧 Familia y raciones</h3>
       <p class="small" style="margin:0">${r ? `En casa coméis unas <b>${fmtNum(r)} raciones</b> por comida, según lo que come cada uno.` : 'Añade a la familia para calcular las raciones de cada comida.'}${(c.ajusteRaciones || 1) !== 1 ? ` <span class="muted">(ajustado ${c.ajusteRaciones > 1 ? '+' : ''}${Math.round((c.ajusteRaciones - 1) * 100)} % por lo que sobra o falta)</span>` : ''}</p>
@@ -1316,8 +1317,8 @@ function viewSettings(v) {
       <a class="btn secondary" href="#/categorias">📂 Categorías</a>
       <button class="btn secondary" id="share-all">📤 Compartir todo el recetario en PDF</button>
       <a class="btn secondary" href="#/imprimir/todas">${ICON.print} Imprimir todo el recetario</a>
-      ${f?.own ? `<button class="btn secondary" id="share">👩‍❤️‍👨 Compartir el recetario con tu familia</button>
-        ${f.link ? `<code class="link">${esc(f.link)}</code><div class="row"><button class="btn small secondary" id="copy">Copiar enlace</button>${navigator.share ? '<button class="btn small secondary" id="send">Enviar…</button>' : ''}</div>` : ''}` : ''}
+      ${f ? '<button class="btn" id="invitar">👩‍❤️‍👨 Invitar a alguien de la familia</button><p class="muted small" style="margin:0">Le llega un enlace: su móvil se conecta solo a vuestro recetario y le ofrece instalar la app.</p>'
+        : '<button class="btn secondary" data-pegar-inv>📋 Me han invitado: pegar la invitación</button>'}
     </div>
 
     <details class="card adv">
@@ -1391,11 +1392,11 @@ function viewSettings(v) {
     try { await Folder.createOwn(); ls.set('hide_od_banner', true); toast('Carpeta lista'); await Sync.run({ quiet: false }); App.render(); }
     catch (e) { e.needLogin ? Auth.login() : toast('Error: ' + e.message, null, 6000); }
   });
-  on('#share', async () => { try { await Folder.shareLink(); App.render(true); } catch (e) { toast('Error: ' + e.message, null, 6000); } });
-  on('#copy', () => navigator.clipboard.writeText(Folder.get().link).then(() => toast('Enlace copiado')));
-  on('#send', () => navigator.share({ title: 'Recetario', text: 'Abre la app Recetario → Ajustes → Opciones avanzadas → pega este enlace:', url: Folder.get().link }).catch(() => {}));
+  on('#invitar', () => invitarSheet());
+  on('#inst', () => instalarApp());
   on('#uselink', async () => {
     const link = $('#link', v).value.trim();
+    if (irAInvitacion(link)) return; // han pegado una invitación en vez del enlace de la carpeta
     if (!/^https?:\/\//.test(link)) { toast('Pega el enlace completo de la carpeta'); return; }
     try { const nf = await Folder.fromLink(link); ls.set('hide_od_banner', true); toast('Usando la carpeta ' + nf.name); await Sync.run({ quiet: false }); App.render(); }
     catch (e) { e.needLogin ? Auth.login() : toast('No se pudo abrir la carpeta: ' + e.message, null, 7000); }

@@ -67,7 +67,7 @@ const Fab = {
   },
   update() {
     if (!this.el) this.init();
-    this.el.hidden = App.route === 'voz';
+    this.el.hidden = App.route === 'voz' || App.route === 'unirse'; // en la invitación aún no hace falta
     document.body.classList.toggle('has-sticky', !!document.querySelector('#view .actions-sticky'));
   },
 };
