@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.10.0';
+const APP_VERSION = '2.11.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -1200,6 +1200,7 @@ const App = {
     } else Sync.run();
   },
   handleShare() {
+    if (typeof ModoNinos !== 'undefined' && ModoNinos.activo()) return; // en modo niños no se añade nada
     const q = new URLSearchParams(location.search);
     // una lista (de Keep: ⋮ → Enviar → Recetario) va a la lista de la compra
     if (!q.get('url') && typeof esListaCompartida === 'function' && esListaCompartida(q.get('text'))) { history.replaceState(null, '', BASE_URL + '#/compra'); this.sharedLista = q.get('text'); return; }
@@ -1223,6 +1224,12 @@ const App = {
     const parts = (location.hash.replace(/^#\/?/, '') || '').split('/').filter(Boolean);
     this.route = parts[0] || 'lista';
     this.params = parts.slice(1);
+    // Modo niños: solo el menú, sus recetas y sus ajustes; cualquier otra pantalla lleva al menú
+    if (typeof ModoNinos !== 'undefined' && ModoNinos.activo()) {
+      const [r, p] = ModoNinos.ruta(this.route, this.params);
+      if (r === 'ninos' && this.route !== 'ninos') { history.replaceState(null, '', '#/ninos'); this.curHash = '#/ninos'; if (this.hist?.length) this.hist[this.hist.length - 1] = '#/ninos'; }
+      this.route = r; this.params = p;
+    }
     const v = $('#view');
     $$('.bottomnav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === ({ receta: 'lista', editar: 'lista', nueva: 'lista', historial: 'lista', valorar: 'lista', categorias: 'lista', evento: 'planes', eventos: 'planes', nevera: 'inventario', imprimir: 'lista', voz: 'lista' }[this.route] || this.route)));
     const fn = {
@@ -1230,6 +1237,7 @@ const App = {
       temporizador: viewTimer, ajustes: viewSettings, imprimir: viewPrint, googlehome: viewGoogleHome, unirse: viewUnirse,
       historial: viewHistory, valorar: viewRate,
       planes: viewPlans, eventos: viewEvents, evento: viewEvent, compra: viewShopping, nevera: viewFridge, inventario: viewInventory, categorias: viewCategories, tareas: viewJobs, voz: viewVoice,
+      ninos: viewNinos, ninosreceta: viewNinosReceta, ninosajustes: viewNinosAjustes,
     }[this.route] || viewList;
     v.innerHTML = '';
     fn(v, this.params);
@@ -1252,6 +1260,7 @@ function viewList(v) {
   v.innerHTML = `
     ${typeof bienvenidaHTML === 'function' ? bienvenidaHTML() : ''}
     ${typeof avisosHTML === 'function' ? avisosHTML() : ''}
+    ${typeof peticionesHTML === 'function' ? peticionesHTML() : ''}
     <div class="row home-actions">
       <a class="btn secondary grow" href="#/nueva">+ Añadir receta</a>
       <a class="btn secondary grow" href="#/inventario/ticket">🧾 Ticket de la compra</a>

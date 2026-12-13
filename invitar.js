@@ -64,6 +64,7 @@ async function invitarSheet() {
     <p class="muted small center" style="margin:0">Con los dos móviles juntos: que lo escanee con la cámara.</p>
     <div class="row"><button class="btn grow" id="isend">📤 Enviar por WhatsApp…</button><button class="btn secondary" id="icopy">Copiar</button></div>
     <p class="muted small" style="margin:0">Quien tenga el enlace puede ver y cambiar el recetario${key ? ' y usar tu clave de la IA' : ''}: mándalo solo a tu familia.</p>
+    <button class="linkbtn" id="inino">👧 ¿Es para uno de los niños? Mejor su invitación en modo niños</button>
     <button class="btn secondary" id="ix">Cerrar</button></div>`;
   document.body.appendChild(box);
   const url = () => Invitar.url({ l: link, ...(key && $('#ik', box)?.checked ? { k: key } : {}) });
@@ -80,6 +81,7 @@ async function invitarSheet() {
   };
   $('#icopy', box).onclick = async () => { try { await navigator.clipboard.writeText(url()); toast('Enlace copiado'); } catch { toast('No se ha podido copiar'); } };
   $('#ix', box).onclick = () => box.remove();
+  $('#inino', box).onclick = () => { box.remove(); invitarNinoSheet(); };
   box.onclick = (e) => { if (e.target === box) box.remove(); };
 }
 
@@ -158,11 +160,16 @@ function viewUnirse(v, [code]) {
     v.innerHTML = '<div class="card stack"><b>Esta invitación no es válida</b><p class="small" style="margin:0">Pide que te la vuelvan a enviar desde Ajustes → Invitar a alguien de la familia.</p><a class="btn" href="#/">Ir al Recetario</a></div>';
     return;
   }
-  if (inv.k && !Gemini.key()) ls.set('gemini_key', inv.k); // la clave de la IA viene en la invitación
+  // Invitación de un hijo: este móvil se queda en modo niños desde ya (salir pide el PIN de los padres)
+  const nino = inv.n && typeof inv.n === 'object' ? { id: inv.n.i || null, nombre: String(inv.n.m || '').slice(0, 30), pin: inv.n.p || '' } : null;
+  if (nino && !ModoNinos.activo()) ModoNinos.entrar(nino);
+  if (inv.k && !Gemini.key() && !ModoNinos.activo()) ls.set('gemini_key', inv.k); // la clave de la IA viene en la invitación
   const f = Folder.get(), dentro = Auth.connected(), conectada = !!f && f.link === inv.l, otra = !!f && !conectada;
   if (conectada) ls.del('invitacion'); else ls.set('invitacion', code);
   const ios = esIOS(), app = instalada();
-  const hola = `<div class="card stack center"><div style="font-size:44px">👋</div><h2 style="margin:0">Te han invitado al Recetario de casa</h2>
+  const hola = nino ? `<div class="card stack center"><div style="font-size:44px">👋</div><h2 style="margin:0">¡Hola, ${esc(ModoNinos.get()?.nombre || nino.nombre)}! Te han invitado al menú de casa</h2>
+    <p class="small" style="margin:0">Verás lo que se come cada día y sus recetas, y podrás pedir platos y decir lo que te gusta.</p></div>`
+    : `<div class="card stack center"><div style="font-size:44px">👋</div><h2 style="margin:0">Te han invitado al Recetario de casa</h2>
     <p class="small" style="margin:0">Recetas, inventario, menús y lista de la compra compartidos: lo que apunta uno lo ve el otro.</p></div>`;
   // En iPhone, Safari y la app instalada no comparten datos: primero se instala y luego se pega la invitación dentro de la app
   if (ios && !app) {
@@ -184,7 +191,7 @@ function viewUnirse(v, [code]) {
   v.innerHTML = `<div class="stack">${hola}
     <div class="card stack paso ${dentro ? 'ok' : ''}"><b>1. Entra con tu cuenta de Microsoft</b>
       ${dentro ? `<p class="small" style="margin:0">✓ Has entrado${ls.get('ms_user') ? ' como ' + esc(ls.get('ms_user')) : ''}.</p>`
-        : '<p class="small muted" style="margin:0">Vale una cuenta de Outlook o Hotmail (la tuya o la de quien te invita); si no tienes, puedes crearla gratis al entrar.</p><button class="btn" id="ulogin">Entrar con Microsoft</button>'}</div>
+        : `<p class="small muted" style="margin:0">${nino ? 'Mejor con tu propia cuenta de Outlook o Hotmail; si no tienes, se puede crear gratis al entrar (pide ayuda a tus padres).' : 'Vale una cuenta de Outlook o Hotmail (la tuya o la de quien te invita); si no tienes, puedes crearla gratis al entrar.'}</p><button class="btn" id="ulogin">Entrar con Microsoft</button>`}</div>
     <div class="card stack paso ${conectada ? 'ok' : ''}"><b>2. Conectar con vuestro recetario</b>${paso2}</div>
     <div class="card stack paso ${app ? 'ok' : ''}"><b>3. Tener la app en el móvil</b>
       ${app ? '<p class="small" style="margin:0">✓ Ya la tienes instalada.</p>'

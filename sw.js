@@ -1,9 +1,9 @@
 /* Service worker del Recetario.
    Para publicar una versión nueva basta con cambiar VERSION:
    los móviles verán el aviso "Hay una versión nueva" y se actualizan con un toque. */
-const VERSION = 'v2.10.0';
+const VERSION = 'v2.11.0';
 const CACHE = 'recetario-' + VERSION;
-const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'features.js', 'tandas.js', 'voz.js', 'ticket.js', 'googlehome.js', 'invitar.js', 'qrcode.js', 'consumo.js', 'casa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'chef.svg', 'sc-mic.png', 'sc-inv.png', 'sc-menu.png', 'sc-cart.png'];
+const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'features.js', 'tandas.js', 'voz.js', 'ticket.js', 'googlehome.js', 'invitar.js', 'qrcode.js', 'consumo.js', 'ninos.js', 'casa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'chef.svg', 'sc-mic.png', 'sc-inv.png', 'sc-menu.png', 'sc-cart.png'];
 
 self.addEventListener('install', (e) => {
   // Siempre lo recién publicado: sin la caché del navegador («reload») ni la copia que GitHub guarda unos

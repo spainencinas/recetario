@@ -13,7 +13,7 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/\p{D
 
 /* ---------------- Datos compartidos (se guardan en OneDrive: _datos.json) ---------------- */
 const Shared = {
-  data: Object.assign({ categorias: DEFAULT_CATS.slice(), catMod: '', eventos: [], compra: [], familia: [], menus: [], ausencias: [], avisos: [], consumo: [], salud: { nivel: 2.5, auto: true, objetivo: 4.5 }, saludMod: '' }, ls.get('shared', {})),
+  data: Object.assign({ categorias: DEFAULT_CATS.slice(), catMod: '', eventos: [], compra: [], familia: [], menus: [], ausencias: [], avisos: [], consumo: [], peticiones: [], salud: { nivel: 2.5, auto: true, objetivo: 4.5 }, saludMod: '' }, ls.get('shared', {})),
   dirty: ls.get('shared_dirty', false),
   persist() { ls.set('shared', this.data); },
   touch() { this.persist(); this.dirty = true; ls.set('shared_dirty', true); Sync.soon(); },
@@ -32,7 +32,7 @@ const Shared = {
   remove(k, id) { const it = (this.data[k] || []).find((x) => x.id === id); if (it) { it._del = true; it.mod = nowISO(); this.touch(); } },
   merge(remote) {
     const d = this.data;
-    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets', 'ausencias', 'avisos', 'consumo']) {
+    for (const k of ['eventos', 'compra', 'familia', 'menus', 'inventario', 'tickets', 'ausencias', 'avisos', 'consumo', 'peticiones']) {
       const map = new Map((d[k] || []).map((x) => [x.id, x]));
       for (const r of remote[k] || []) { const l = map.get(r.id); if (!l || (r.mod || '') > (l.mod || '')) map.set(r.id, r); }
       // limpiar borrados antiguos
@@ -40,6 +40,7 @@ const Shared = {
       d[k] = [...map.values()].filter((x) => !(x._del && (x.mod || '') < limit));
     }
     if (typeof Consumo !== 'undefined') Consumo.podar(); // lo gastado hace más de 4 meses no vuelve del otro móvil
+    if (typeof Peticiones !== 'undefined') Peticiones.podar(); // lo que pidieron los niños y ya se contestó hace tiempo
     if ((remote.catMod || '') > (d.catMod || '')) { d.categorias = remote.categorias || d.categorias; d.catMod = remote.catMod; }
     if ((remote.saludMod || '') > (d.saludMod || '')) { d.salud = remote.salud || d.salud; d.saludMod = remote.saludMod; }
     if ((remote.cfgMod || '') > (d.cfgMod || '')) { d.cfg = Object.assign({}, d.cfg, remote.cfg || {}); d.cfgMod = remote.cfgMod; }
@@ -459,6 +460,7 @@ function saveMenu(input, res) {
   if (prevM) m.dias.forEach((d, i) => ['comida', 'cena'].forEach((k) => { const o = prevM.dias[i]?.[k]; if (o && d[k] && o.titulo === d[k].titulo && o.voto) d[k].voto = o.voto; }));
   // lo que ya ha pasado esta semana se queda como estaba (o vacío si no había menú)
   m.dias.forEach((d, i) => { if (d.fecha < todayStr()) { const o = prevM?.dias?.[i]; d.comida = o?.comida || null; d.cena = o?.cena || null; } });
+  if (typeof Peticiones !== 'undefined') Peticiones.aplicarEnMenu(m, prevM); // los platos que pidieron los niños y dijisteis que sí
   Shared.upsert('menus', m);
   // la preferencia de «saludable» es la de la semana en curso (la siguiente puede llevar medio punto más)
   const hoyW = mondayOf(new Date());
@@ -504,6 +506,7 @@ function viewMenu(v) {
   v.innerHTML = plansTabs('menu') + `
     <div class="seg small-seg week-seg">${[[hoyW, 'Esta semana'], [sigW, 'La que viene']].map(([w, l]) => `<a href="javascript:void 0" data-w="${w}" class="${semana === w ? 'on' : ''}">${l}${Shared.get('menus', 'm' + w) ? ' ✓' : ''}</a>`).join('')}</div>
     <div class="row" style="margin:6px 0 10px"><button class="btn small secondary" id="pw" aria-label="Semana anterior">‹</button><b class="grow center">Semana del ${fmtW(semana)} al ${fmtW(addDays(semana, 6))}</b><button class="btn small secondary" id="nw" aria-label="Semana siguiente">›</button></div>
+    ${typeof peticionesHTML === 'function' ? peticionesHTML(semana) : ''}
     ${!Shared.list('familia').length ? `<div class="card small" style="margin-bottom:10px">👨‍👩‍👧 Añade primero a la familia y sus gustos en la pestaña <a href="#/planes/familia">Familia</a> para que el menú se adapte.</div>` : ''}
     <div class="card stack">
       <div><div class="row"><b class="grow">¿Más saludable o más a su gusto?</b><span>${stars(nivel)}</span></div>
@@ -534,6 +537,7 @@ function viewMenu(v) {
           ${quien}
           ${d[k].falta?.length ? `<div class="small falta">🛒 Falta: ${esc(d[k].falta.join(', '))}</div>` : ''}
           ${d[k].salud != null || d[k].gusto != null ? `<div class="row small"><span>🥦 ${stars(d[k].salud)}</span><span>😋 ${stars(d[k].gusto, 'kid')}</span></div>` : ''}
+          ${d[k].pidio ? `<div class="small pidio">🙋 Lo pidió ${esc(d[k].pidio)}</div>` : ''}
           ${d[k].truco ? `<div class="small muted">💡 ${esc(d[k].truco)}</div>` : ''}
           ${d[k].descongelar ? `<div class="small thaw">❄️ La noche antes, saca del congelador: ${esc(d[k].descongelar)}</div>` : ''}
           <div class="row" style="margin-top:6px">

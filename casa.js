@@ -1191,6 +1191,7 @@ const Avisos = {
     try {
       const hechos = this.hechos();
       const data = { items: inv().filter((i) => !hechos.has(this.keyCad(i))).map((i) => ({ nombre: i.nombre, caduca: i.caduca, lugar: i.lugar })), descongelar: this.descongelar().filter((x) => !hechos.has(this.keyDes(x))) };
+      if (ModoNinos.activo()) { data.items = []; data.descongelar = []; } // ni avisos en segundo plano
       const c = await caches.open('rcdata');
       await c.put('alertas.json', new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } }));
     } catch {}
@@ -1204,6 +1205,7 @@ const Avisos = {
   check() {
     this.podar();
     this.badge();
+    if (ModoNinos.activo()) return; // al móvil de los niños no le llegan los avisos de la cocina
     const al = this.list(); if (!al.length) return;
     const key = todayStr() + '|' + al.map((a) => a.txt).join('|');
     if (ls.get('avisos_ultimo') === key) return;
@@ -1535,6 +1537,8 @@ function viewSettings(v) {
       ${f ? '<button class="btn" id="invitar">👩‍❤️‍👨 Invitar a alguien de la familia</button><p class="muted small" style="margin:0">Le llega un enlace: su móvil se conecta solo a vuestro recetario y le ofrece instalar la app.</p>'
         : '<button class="btn secondary" data-pegar-inv>📋 Me han invitado: pegar la invitación</button>'}
     </div>
+
+    ${ninosAjustesHTML()}
 
     <details class="card adv">
       <summary><b>⚙️ Opciones avanzadas</b></summary>

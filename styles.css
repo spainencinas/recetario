@@ -621,3 +621,26 @@ body.vozpop-on .fab-mic { display: none; }
 /* Cambios de Keep */
 .keep-fila { padding: 6px 0; align-items: center; flex-wrap: nowrap; }
 .keep-fila input { flex: none; margin: 0; }
+
+/* Modo niños: solo el menú y sus recetas (sin barra de abajo, temporizador ni micrófono) */
+body.modo-ninos { padding-bottom: env(safe-area-inset-bottom); }
+body.modo-ninos .bottomnav, body.modo-ninos #btn-timer, body.modo-ninos #jobs-ind, body.modo-ninos .timerbar { display: none !important; }
+.ninos-hola { background: var(--accent-soft); }
+.ninos-hola h2 { margin: 0; font-size: 22px; }
+.ninos-nuevas { border-left: 5px solid var(--ok); }
+.plato-n { display: flex; gap: 10px; align-items: center; min-width: 0; }
+.plato-n > .grow { min-width: 0; }
+.plato-n .ph { flex: 0 0 54px; width: 54px; height: 54px; border-radius: 12px; background: var(--surface-2) center/cover no-repeat; display: grid; place-items: center; font-size: 26px; text-decoration: none; }
+.plato-n b a { text-decoration: none; }
+.gusto { margin-top: 8px; gap: 8px; flex-wrap: wrap; align-items: center; }
+.gusto > .grow { flex: 1 1 12em; min-width: 0; }
+.meal .otra { display: inline-block; margin-top: 8px; }
+.pet-pend { margin-top: 6px; color: var(--accent-2); }
+.pet-row { padding: 8px 0; border-top: 1px solid var(--line); align-items: center; gap: 8px; flex-wrap: wrap; }
+.mis-pet .pet-row:first-child { border-top: 0; padding-top: 0; }
+.pet-row > .grow { flex: 1 1 12em; min-width: 0; }
+.pet-est { white-space: nowrap; }
+.pet-card { border-left: 5px solid var(--accent); margin-bottom: 12px; }
+.pidio { color: var(--accent-2); margin-top: 2px; }
+.pin-in { font-size: 26px; letter-spacing: 6px; text-align: center; }
+.pin-err { color: var(--danger); }

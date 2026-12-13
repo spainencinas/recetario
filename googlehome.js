@@ -168,7 +168,7 @@ const GHome = {
 
   // Se llama al abrir la app, al volver a ella, cada pocos minutos y con «Comprobar ahora»
   async revisar({ manual = false, minimo = 45000 } = {}) {
-    if (!this.url()) return;
+    if (!this.url() || ModoNinos.activo()) return;
     if (this.busy) { if (manual) toast('Ya estoy mirando las tareas de Google…'); return; }
     if (!manual && (document.visibilityState !== 'visible' || !navigator.onLine || Date.now() - this.ultimo < minimo)) return;
     this.ultimo = Date.now(); this.busy = true;
