@@ -48,7 +48,7 @@ function inventarioTexto() {
   if (!L.length) return 'Inventario: no lo tienen apuntado.';
   return 'Inventario de casa: ' + L.map((i) => {
     const d = daysLeft(i);
-    return `${i.nombre}${i.cantidad != null ? ` (${fmtNum(i.cantidad)} ${i.unidad || ''})`.replace(' )', ')') : ''}${parseNum(i.piezas) > 0 ? ` (${fmtPiezas(i, parseNum(i.piezas))})` : ''} [${i.lugar}${i.casero ? ', casero' : ''}${d != null ? (d < 0 ? ', caducado' : `, caduca en ${d} días`) : ''}]`;
+    return `${i.nombre}${i.cantidad != null ? ` (${fmtNum(i.cantidad)} ${i.unidad || ''})`.replace(' )', ')') : ''}${parseNum(i.piezas) > 0 ? ` (${fmtPiezas(i, parseNum(i.piezas))})` : ''}${(() => { const d = i.dosis || (Shared.cfg().dosis || {})[Consumo.clave(i.nombre)]; return d ? ` (1 dosis = ${fmtNum(d.q)} ${d.u.replace(/^u:/, '')})` : ''; })()} [${i.lugar}${i.casero ? ', casero' : ''}${d != null ? (d < 0 ? ', caducado' : `, caduca en ${d} días`) : ''}]`;
   }).join('; ') + '.';
 }
 
@@ -370,7 +370,7 @@ const CAMBIOS_REGLAS = `Devuelve SOLO JSON: {"cambios": [{"accion": "añadir|gas
 Reglas:
 - Si se refiere a algo que ya está en el inventario, usa exactamente ese nombre.
 - "añadir": lo que se ha comprado o traído. Estima una caducidad razonable desde hoy: carne y pescado frescos 2-3 días, verdura 5-7, fruta 5-10, leche abierta 4, yogures 15, huevos 20, congelado 90 días, despensa sin fecha salvo que la digan.
-- "gastar": se ha usado una parte (pon la cantidad usada) o todo (cantidad null), también «se ha acabado» o «ya no queda».
+- "gastar": se ha usado una parte (pon la cantidad usada) o todo (cantidad null), también «se ha acabado» o «ya no queda». Si dicen comensales, personas, raciones o dosis de algo que va a granel (en g, kg, ml o l), pon la cantidad multiplicando por su dosis (la que diga el inventario; si no: yogur 125 g, leche 250 ml, arroz 80 g, pasta 90 g, legumbres 70 g, carne o pescado 150 g).
 - "quitar": se ha tirado, se ha estropeado o estaba mal apuntado.
 - "congelar" / "descongelar": cambia de sitio. Si dice cuánto («he sacado 500 g de salmón»), pon esa cantidad.
 - Piezas: el pescado y la carne se compran a peso pero se usan por piezas. Si cuenta piezas («media lubina», «3 de salmón», «4 croquetas», «2 pechugas»), pon "piezas" con ese número (media = 0.5) y deja "cantidad" a null; vale para "descongelar", "congelar" y "gastar". Al "añadir" pescado o carne, si se sabe cuántas piezas son (2 lubinas, 6 rodajas de salmón, una bolsa de 20 croquetas), pon también "piezas".
@@ -532,7 +532,7 @@ function viewInventory(v, [mode]) {
   $$('[data-ed]', v).forEach((li) => li.onclick = (e) => { if (e.target.closest('button')) return; invSheet(Shared.get('inventario', li.dataset.ed)); });
   $$('[data-frz]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.frz); it.lugar = 'congelador'; it.caduca = addDays(todayStr(), 90); Shared.upsert('inventario', it); toast(`❄️ ${it.nombre} al congelador. Ponle la fecha en la bolsa.`); App.render(true); });
   $$('[data-thaw]', v).forEach((b) => b.onclick = () => descongelarSheet(Shared.get('inventario', b.dataset.thaw)));
-  $$('[data-use]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.use); const ev = Consumo.registrarTodo(it); Shared.remove('inventario', it.id); toast(`${it.nombre} gastado`, { label: 'Deshacer', fn: () => { Consumo.deshacer(ev); it._del = false; Shared.upsert('inventario', it); App.render(true); } }); App.render(true); });
+  $$('[data-use]', v).forEach((b) => b.onclick = () => { const it = Shared.get('inventario', b.dataset.use); if (gastarParcial(it)) { gastarSheet(it); return; } const ev = Consumo.registrarTodo(it); Shared.remove('inventario', it.id); toast(`${it.nombre} gastado`, { label: 'Deshacer', fn: () => { Consumo.deshacer(ev); it._del = false; Shared.upsert('inventario', it); App.render(true); } }); App.render(true); });
   const gastar = () => { if (!Gemini.key()) return (location.hash = '#/ajustes'); Jobs.start('gastar', 'Ideas para gastar lo que hay', {}); toast('Pensando recetas para gastar lo que hay… te aviso'); };
   $('#gastar', v) && ($('#gastar', v).onclick = gastar);
   $('#gastar2', v) && ($('#gastar2', v).onclick = gastar);
@@ -785,6 +785,122 @@ function vistaCantidad(it) {
   const u = peso ? b.base : it.unidad || 'ud';
   const fmt = (x) => (peso && x >= 1000 ? `${fmtNum(Math.round(x / 10) / 100)} ${b.base === 'g' ? 'kg' : 'l'}` : `${fmtNum(Math.round(x * 100) / 100)} ${u}`);
   return { b, peso, u, total: b.q, paso: peso ? (b.q > 2000 ? 100 : 50) : 1, fmt };
+}
+/* ---------- Gastar una parte: por comensales, por dosis o por cantidad (lo que va a granel: yogur, arroz, leche…) ---------- */
+// Una dosis = lo que toma una persona, si no se ha dicho otra cosa
+const DOSIS = [
+  [/yogur|kefir|cuajada/, 125, 'g'], [/leche|bebida de (avena|soja|almendra|arroz)/, 250, 'ml'], [/zumo/, 200, 'ml'],
+  [/arroz|quinoa|cuscus/, 80, 'g'], [/pasta|macarron|espagueti|fideo|tallarin|lasana|ravioli/, 90, 'g'],
+  [/lenteja|garbanzo|alubia|judion|frijol|legumbre/, 70, 'g'], [/cereal|avena|muesli|granola/, 40, 'g'],
+  [/queso/, 40, 'g'], [/\bpan\b|baguette/, 60, 'g'], [/jamon|embutido|chorizo|salchichon|pavo en lonchas/, 50, 'g'],
+  [/pollo|pechuga|ternera|cerdo|lomo|filete|carne|conejo|cordero|hamburguesa|salchicha/, 150, 'g'],
+  [/merluza|salmon|bacalao|lubina|dorada|atun|pescado|rape|gamba|langostino|calamar|sepia|mejillon/, 150, 'g'],
+  [/patata/, 200, 'g'], [/sopa|crema|caldo|gazpacho|pure/, 300, 'ml'], [/helado/, 100, 'g'], [/aceite/, 10, 'ml'],
+  [/azucar/, 10, 'g'], [/cafe/, 7, 'g'], [/cacao|colacao|nesquik/, 15, 'g'],
+];
+function medidaGasto(it) {
+  const b = toBase(it?.cantidad, it?.unidad, it?.nombre);
+  if (b && b.q > 0) return { q: b.q, base: b.base, piezas: false };
+  const pz = parseNum(it?.piezas);
+  return pz > 0 ? { q: pz, base: 'u:pieza', piezas: true } : null;
+}
+function dosisDe(it, m = medidaGasto(it)) {
+  if (!m) return null;
+  const guardada = it.dosis || (Shared.cfg().dosis || {})[Consumo.clave(it.nombre)];
+  if (guardada && guardada.u === m.base && guardada.q > 0) return guardada.q;
+  if (m.base === 'g' || m.base === 'ml') {
+    const d = DOSIS.find(([re, , u]) => u === m.base && re.test(norm(it.nombre)));
+    return d ? d[1] : m.base === 'g' ? 100 : 200;
+  }
+  return 1;
+}
+// ¿Tiene sentido gastar solo una parte? (si hay más de una dosis)
+function gastarParcial(it) { const m = medidaGasto(it); return !!m && m.q > dosisDe(it, m) * 1.05; }
+function fmtGasto(it, x, base) {
+  if (base === 'u:pieza') return fmtPiezas(it, x);
+  if ((base === 'g' || base === 'ml') && x >= 1000) return `${fmtNum(Math.round(x / 10) / 100)} ${base === 'g' ? 'kg' : 'l'}`;
+  return `${fmtNum(Math.round(x * 100) / 100)} ${base.startsWith('u:') ? base.slice(2) : base}`;
+}
+// Ventana: ¿cuánto habéis gastado? En vez de quitarlo entero
+function gastarSheet(it, { onDone } = {}) {
+  const m = medidaGasto(it);
+  if (!m) return;
+  const peso = m.base === 'g' || m.base === 'ml';
+  let dosis = dosisDe(it, m);
+  const dosis0 = dosis;
+  const ahora = new Date(), comida = ahora.getHours() < 17 ? 'comida' : 'cena';
+  const fam = Shared.list('familia').length, c = comensales(todayStr(), comida);
+  const hoy = c.todos ? 0 : c.presentes.length || fam || 1;
+  let modo = 'com', q = Math.max(1, hoy);
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card stack">
+    <h3>✓ ¿Cuánto habéis gastado?</h3>
+    <p class="small" style="margin:0"><b>${esc(it.nombre)}</b> · hay ${esc(fmtGasto(it, m.q, m.base))}. Se descuenta solo lo que digas.</p>
+    <div class="seg small-seg" id="gmodo"><a href="javascript:void 0" data-m="com">Comensales</a><a href="javascript:void 0" data-m="dos">Dosis</a><a href="javascript:void 0" data-m="can">${peso ? 'Cantidad' : 'Unidades'}</a></div>
+    <div class="cant-pick"><button class="icon-btn" id="gm" aria-label="Menos">−</button><input id="gq" type="number" inputmode="decimal" min="0"><span id="gu"></span><button class="icon-btn" id="gp" aria-label="Más">+</button></div>
+    <div class="small dtot" id="gdos">1 dosis (lo de una persona) = <input id="gd" type="number" inputmode="decimal" min="0" value="${fmtNum(dosis).replace(',', '.')}"> ${esc(m.base === 'u:pieza' ? 'piezas' : m.base.startsWith('u:') ? m.base.slice(2) : m.base)}</div>
+    <div class="chips wrap" id="gchips"></div>
+    <p class="small" id="gr" style="margin:0"></p>
+    <div class="row"><button class="btn secondary" id="gx">Cancelar</button><button class="btn grow" id="gok">Descontar</button></div>
+    <button class="btn ghost" id="gtodo">Se ha acabado: quitarlo entero</button></div>`;
+  document.body.appendChild(box);
+  const inp = $('#gq', box), close = () => box.remove();
+  const paso = () => (modo === 'can' ? (peso ? (m.q > 2000 ? 100 : 25) : m.piezas || m.base === 'ud' ? 1 : 0.25) : modo === 'dos' ? 0.5 : 1);
+  const gasto = () => { const x = parseNum(inp.value) || 0; return Math.min(m.q, modo === 'can' ? x : x * dosis); };
+  const unidadTxt = (x) => (modo === 'com' ? (x === 1 ? 'persona' : 'personas') : modo === 'dos' ? 'dosis' : peso ? m.base : m.base === 'u:pieza' ? 'piezas' : m.base.startsWith('u:') ? m.base.slice(2) : m.base);
+  const pinta = () => {
+    const x = parseNum(inp.value) || 0, g = gasto();
+    $('#gu', box).textContent = unidadTxt(x);
+    $('#gr', box).innerHTML = !(g > 0) ? '<span class="muted">Elige cuánto</span>'
+      : g >= m.q - 1e-6 ? '<b>Se gasta todo</b> y se quita del inventario.' : `Se descuentan <b>${esc(fmtGasto(it, g, m.base))}</b> · quedan ${esc(fmtGasto(it, m.q - g, m.base))}.`;
+  };
+  const pintaModo = () => {
+    $$('[data-m]', box).forEach((a) => a.classList.toggle('on', a.dataset.m === modo));
+    $('#gdos', box).hidden = modo === 'can';
+    inp.step = paso();
+    const n = Math.max(fam, hoy, 4);
+    const ops = modo === 'com' ? [...Array.from({ length: Math.min(n, 6) }, (_, i) => [`${i + 1}`, i + 1]), ...(hoy > 1 && hoy !== fam ? [[`Los que coméis hoy (${hoy})`, hoy]] : []), ...(fam > 1 ? [[`Toda la familia (${fam})`, fam]] : [])]
+      : modo === 'dos' ? [1, 2, 3, 4].map((k) => [`${k} ${k === 1 ? 'dosis' : 'dosis'}`, k])
+      : [[`1 dosis: ${fmtGasto(it, Math.min(dosis, m.q), m.base)}`, Math.min(dosis, m.q)], m.q / 2 >= paso() ? [`La mitad: ${fmtGasto(it, redondeaA(m.q / 2, paso()), m.base)}`, redondeaA(m.q / 2, paso())] : null].filter(Boolean);
+    $('#gchips', box).innerHTML = ops.filter((o, i, xs) => xs.findIndex((y) => y[0] === o[0]) === i).map(([l, x]) => `<button class="chip" data-q="${x}">${esc(l)}</button>`).join('');
+    $$('[data-q]', box).forEach((ch) => ch.onclick = () => { inp.value = ch.dataset.q; pinta(); });
+    pinta();
+  };
+  $$('[data-m]', box).forEach((a) => a.onclick = () => {
+    const g = gasto(); modo = a.dataset.m;
+    inp.value = modo === 'can' ? fmtNum(redondeaA(g || dosis, paso())).replace(',', '.') : modo === 'dos' ? fmtNum(Math.max(0.5, Math.round((g / dosis) * 2) / 2)).replace(',', '.') : Math.max(1, Math.round(g / dosis));
+    pintaModo();
+  });
+  $('#gm', box).onclick = () => { inp.value = Math.max(0, (parseNum(inp.value) || 0) - paso()); pinta(); };
+  $('#gp', box).onclick = () => { inp.value = Math.round(((parseNum(inp.value) || 0) + paso()) * 100) / 100; pinta(); };
+  inp.oninput = pinta;
+  $('#gd', box).oninput = () => { const d = parseNum($('#gd', box).value); if (d > 0) { dosis = d; pinta(); } };
+  inp.value = q;
+  pintaModo();
+  const hecho = (g) => {
+    const antes = { ...it };
+    const ev = Consumo.registrar(it, g, m.base);
+    if (dosis !== dosis0 && dosis > 0) { // la dosis cambiada se recuerda para este producto
+      it.dosis = { q: dosis, u: m.base };
+      Shared.setCfg({ dosis: { ...(Shared.cfg().dosis || {}), [Consumo.clave(it.nombre)]: { q: dosis, u: m.base } } });
+    }
+    const todo = g >= m.q - 1e-6;
+    if (todo) Shared.remove('inventario', it.id);
+    else if (m.piezas) { it.piezas = Math.round((m.q - g) * 2) / 2; Shared.upsert('inventario', it); }
+    else {
+      const left = m.q - g;
+      if (parseNum(it.piezas) > 0) it.piezas = Math.max(0.5, Math.round((parseNum(it.piezas) * left) / m.q * 2) / 2);
+      Object.assign(it, m.base === 'g' || m.base === 'ml' ? fromBase(left, m.base) : { cantidad: Math.round(left * 100) / 100 });
+      Shared.upsert('inventario', it);
+    }
+    close(); onDone?.(); App.render(true);
+    toast(todo ? `${it.nombre} gastado` : `${it.nombre}: quedan ${fmtGasto(it, m.q - g, m.base)}`, { label: 'Deshacer', fn: () => { Consumo.deshacer(ev); Shared.upsert('inventario', { ...antes, _del: false }); App.render(true); } }, 8000);
+  };
+  $('#gok', box).onclick = () => { const g = gasto(); if (g > 0) hecho(g); else toast('Elige cuánto habéis gastado'); };
+  $('#gtodo', box).onclick = () => hecho(m.q);
+  $('#gx', box).onclick = close;
+  box.onclick = (e) => { if (e.target === box) close(); };
 }
 // Ventana: ¿cuánto sacas del congelador? (por piezas o por peso)
 function descongelarSheet(it, { ref = null, onDone } = {}) {

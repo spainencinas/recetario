@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.8.1';
+const APP_VERSION = '2.9.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -158,6 +158,23 @@ function stepPlain(text, recipe, factor) {
   return String(text).replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, id) => {
     const ing = recipe.ingredientes.find((i) => i.id === id);
     return ing ? ingText(ing, factor) : '';
+  });
+}
+// En el editor, cada {{id}} se ve como «nombre del ingrediente»; al guardar vuelve a ser {{id}}
+function pasoParaEditar(text, ings) {
+  return String(text || '').replace(/\{\{\s*([\w-]+)\s*\}\}/g, (m, id) => { const i = ings.find((x) => x.id === id); return i?.nombre ? `«${i.nombre}»` : ''; });
+}
+// listas: primero los nombres con los que se pintó el editor y luego los actuales (por si se ha renombrado algo);
+// solo se enlaza con ingredientes que siguen en la receta, si no queda el nombre como texto normal
+function pasoDeEditar(text, ahora, ...listas) {
+  const existe = new Set(ahora.map((i) => i.id));
+  return String(text || '').replace(/«([^«»\n]+)»/g, (m, nombre) => {
+    const n = norm(nombre);
+    for (const ings of [...listas, ahora]) {
+      const i = ings.find((x) => x.nombre && norm(x.nombre) === n && existe.has(x.id));
+      if (i) return `{{${i.id}}}`;
+    }
+    return nombre.trim();
   });
 }
 function stepIngs(text, recipe) {
@@ -1291,7 +1308,7 @@ function viewEditor(v, [id]) {
       </div>
 
       <div class="section-title">Paso a paso</div>
-      <p class="muted small" style="margin:0 0 8px">Toca un ingrediente para meterlo en el paso: la cantidad se ajustará sola con la calculadora.</p>
+      <p class="muted small" style="margin:0 0 8px">Toca un ingrediente para meterlo en el paso: se ve entre comillas («cebolla») y en la receta saldrá con su cantidad, que se ajusta sola con la calculadora.</p>
       <div id="steps">
         ${r.pasos.map((p, n) => `
           <div class="ed-step" data-n="${n}">
@@ -1300,7 +1317,7 @@ function viewEditor(v, [id]) {
               <button class="icon-btn" data-mv="${n}:1" aria-label="Bajar">${ICON.down}</button>
               <button class="icon-btn" data-delstep="${n}" aria-label="Quitar">${ICON.trash}</button>
             </div>
-            <textarea data-k="texto" placeholder="Qué hay que hacer y qué echar">${esc(p.texto)}</textarea>
+            <textarea data-k="texto" placeholder="Qué hay que hacer y qué echar">${esc(pasoParaEditar(p.texto, r.ingredientes))}</textarea>
             <div class="ins-ing">${r.ingredientes.filter((i) => i.nombre).map((i) => `<button data-ins="${esc(i.id)}">+ ${esc(i.nombre)}</button>`).join('')}</div>
             <div class="timer-in">⏱ Tiempo <input data-k="min" inputmode="numeric" placeholder="min" value="${p.segundos ? Math.floor(p.segundos / 60) : ''}"> min
               <input data-k="seg" inputmode="numeric" placeholder="seg" value="${p.segundos % 60 || ''}"> s</div>
@@ -1331,6 +1348,7 @@ function viewEditor(v, [id]) {
 
   // Lee el formulario al modelo (para no perder lo escrito al repintar)
   const read = () => {
+    const pintados = r.ingredientes.map((i) => ({ id: i.id, nombre: i.nombre })); // los nombres que se ven ahora entre comillas
     r.titulo = $('#f-titulo', v).value.trim();
     r.descripcion = $('#f-desc', v).value.trim();
     r.categoria = $('#f-cat', v).value === '__nueva' ? r.categoria : $('#f-cat', v).value;
@@ -1350,7 +1368,7 @@ function viewEditor(v, [id]) {
     $$('.ed-step', v).forEach((row) => {
       const p = r.pasos[+row.dataset.n];
       const g = (k) => $(`[data-k="${k}"]`, row);
-      p.texto = g('texto').value;
+      p.texto = pasoDeEditar(g('texto').value, r.ingredientes, pintados);
       p.segundos = (parseNum(g('min').value) || 0) * 60 + (parseNum(g('seg').value) || 0);
       if (g('tm').checked) p.thermomix = { temperatura: g('temperatura')?.value || '', velocidad: g('velocidad')?.value || '', inverso: !!g('inverso')?.checked };
       else p.thermomix = null;
@@ -1361,7 +1379,12 @@ function viewEditor(v, [id]) {
   const bind = () => {
     $('#add-ing', v).onclick = () => { read(); r.ingredientes.push({ id: nextIngId(), nombre: '', cantidad: null, unidad: '', escalar: true, nota: '' }); draw(); $$('.ed-ing [data-k=cantidad]', v).pop()?.focus(); };
     $('#add-step', v).onclick = () => { read(); r.pasos.push({ texto: '', segundos: 0, thermomix: null }); draw(); $$('.ed-step textarea', v).pop()?.focus(); };
-    $$('[data-delings]', v).forEach((b) => b.onclick = () => { read(); r.ingredientes.splice(+b.dataset.delings, 1); draw(); });
+    $$('[data-delings]', v).forEach((b) => b.onclick = () => {
+      read();
+      const [fuera] = r.ingredientes.splice(+b.dataset.delings, 1);
+      if (fuera) for (const p of r.pasos) p.texto = p.texto.replace(new RegExp(`\\{\\{\\s*${fuera.id}\\s*\\}\\}`, 'g'), fuera.nombre || ''); // en los pasos queda su nombre
+      draw();
+    });
     $$('[data-delstep]', v).forEach((b) => b.onclick = () => { read(); r.pasos.splice(+b.dataset.delstep, 1); draw(); });
     $$('[data-mv]', v).forEach((b) => b.onclick = () => {
       read(); const [n, d] = b.dataset.mv.split(':').map(Number); const m = n + d;
@@ -1371,9 +1394,11 @@ function viewEditor(v, [id]) {
     $$('.ed-ing [data-k=nombre]', v).forEach((inp) => inp.onchange = () => { read(); draw(); });
     $$('[data-ins]', v).forEach((b) => b.onclick = () => {
       const ta = $('textarea', b.closest('.ed-step'));
-      const tag = `{{${b.dataset.ins}}}`;
-      const s = ta.selectionStart ?? ta.value.length;
-      ta.value = ta.value.slice(0, s) + tag + ta.value.slice(ta.selectionEnd ?? s);
+      const s = ta.selectionStart ?? ta.value.length, e = ta.selectionEnd ?? s;
+      const antes = ta.value.slice(0, s), despues = ta.value.slice(e);
+      // con espacios alrededor si hacen falta, para que no quede pegado a la palabra de al lado
+      const tag = `${antes && !/\s$/.test(antes) ? ' ' : ''}«${r.ingredientes.find((i) => i.id === b.dataset.ins)?.nombre || ''}»${despues && !/^[\s.,;:)]/.test(despues) ? ' ' : ''}`;
+      ta.value = antes + tag + despues;
       ta.focus(); ta.selectionStart = ta.selectionEnd = s + tag.length;
     });
     $$('[data-delfoto]', v).forEach((b) => b.onclick = () => { read(); r.fotos.splice(+b.dataset.delfoto, 1); draw(); });
