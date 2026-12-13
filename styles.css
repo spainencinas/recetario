@@ -614,3 +614,10 @@ body.vozpop-on .fab-mic { display: none; }
 
 /* Ritmo de consumo en la ficha del producto */
 .ritmo-ficha { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); }
+
+/* Avisos durante el temporizador de un paso */
+.avisos-paso { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: var(--accent-soft); }
+
+/* Cambios de Keep */
+.keep-fila { padding: 6px 0; align-items: center; flex-wrap: nowrap; }
+.keep-fila input { flex: none; margin: 0; }

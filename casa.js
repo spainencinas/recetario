@@ -1288,6 +1288,94 @@ const Keep = {
     } catch (e) { if (e.name !== 'AbortError') toast('Este móvil no deja compartir desde aquí'); }
   },
 };
+/* ---------- Traer los cambios de Keep (Keep → ⋮ → Enviar → Recetario, o pegando la lista) ---------- */
+const KEEP_SI = /^(?:[-*•]\s*)?(?:☑|☒|✅|✓|✔️?|\[[xX✓]\])\s*/, KEEP_NO = /^(?:[-*•]\s*)?(?:☐|□|▢|◻|⬜|\[\s?\])\s*/;
+function leerListaKeep(texto) {
+  const nota = norm(Shared.cfg().keepNota || 'compra casa');
+  return String(texto || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+    if (KEEP_SI.test(l)) return { texto: l.replace(KEEP_SI, '').trim(), marcado: true };
+    if (KEEP_NO.test(l)) return { texto: l.replace(KEEP_NO, '').trim(), marcado: false };
+    return { texto: l.replace(/^[-*•]\s+/, '').trim(), marcado: false };
+  }).filter((x) => x.texto && !/^https?:\/\//i.test(x.texto) && norm(x.texto) !== nota);
+}
+// ¿Lo que han compartido con la app es una lista (de Keep o de donde sea)?
+function esListaCompartida(texto) {
+  const ls_ = String(texto || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (ls_.some((l) => KEEP_SI.test(l) || KEEP_NO.test(l))) return true;
+  return ls_.length >= 2 && ls_.filter((l) => /^https?:\/\//i.test(l)).length === 0;
+}
+// «2 l de leche» y «leche» son lo mismo para comparar
+const claveCompra = (t) => norm(t).replace(/\(.*?\)/g, ' ').replace(/\b\d+([.,]\d+)?\s*(kg|g|gr|grs|l|lt|ml|cl|uds?|unidades?|paquetes?|botes?|latas?|briks?|bricks?|bolsas?|docenas?|x)?\b/g, ' ').replace(/\b(de|del|x)\b/g, ' ').replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ').trim();
+function keepImportSheet(texto) {
+  const keep = leerListaKeep(texto);
+  if (!keep.length) { toast('No he encontrado artículos en lo que has compartido', null, 6000); return; }
+  const app = Shared.list('compra'), abiertos = app.filter((x) => !x.hecho);
+  const buscar = (t) => abiertos.find((x) => claveCompra(x.texto) === claveCompra(t)) || abiertos.find((x) => Consumo.clave(t) && Consumo.clave(x.texto) === Consumo.clave(t));
+  const nuevos = [], comprados = [], iguales = [];
+  for (const it of keep) { const x = buscar(it.texto); (it.marcado ? comprados : x ? iguales : nuevos).push({ it, x }); }
+  const enKeep = new Set([...comprados, ...iguales].map((o) => o.x?.id).filter(Boolean));
+  const fuera = app.filter((x) => x.enviado && !x.hecho && !enKeep.has(x.id));
+  const fila = (grupo, i, txt, marcado, nota = '') => `<label class="row small keep-fila"><input type="checkbox" data-g="${grupo}" data-i="${i}" ${marcado ? 'checked' : ''}> <span class="grow">${esc(txt)}${nota ? ` <span class="muted">${esc(nota)}</span>` : ''}</span></label>`;
+  const nada = !nuevos.length && !comprados.length && !fuera.length;
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card stack">
+    <h3 style="margin:0">📝 Cambios de Keep</h3>
+    <p class="small" style="margin:0">He leído ${keep.length} ${keep.length === 1 ? 'artículo' : 'artículos'} de Keep${iguales.length ? ` (${iguales.length} ya estaban igual en la app)` : ''}.</p>
+    ${nuevos.length ? `<div><b class="small">➕ Nuevos en Keep: se añaden a la lista</b>${nuevos.map((o, i) => fila('n', i, o.it.texto, true)).join('')}</div>` : ''}
+    ${comprados.length ? `<div><b class="small">✓ Marcados en Keep: se dan por comprados</b>${comprados.map((o, i) => fila('c', i, o.it.texto, true, o.x ? '' : '(no estaba en la app)')).join('')}</div>` : ''}
+    ${fuera.length ? `<div><b class="small">🗑 Ya no están en Keep</b><p class="muted small" style="margin:2px 0">Los pasaste a Keep y alguien los ha quitado. Marca los que quieras quitar también de la app.</p>${fuera.map((x, i) => fila('f', i, x.texto, false)).join('')}</div>` : ''}
+    ${nada ? '<p class="small" style="margin:0">✓ La lista de la app y la de Keep están igual.</p>' : ''}
+    <div class="row"><button class="btn secondary" id="kx">${nada ? 'Cerrar' : 'Cancelar'}</button>${nada ? '' : '<button class="btn grow" id="kok">Pasar a la app</button>'}</div></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  $('#kx', box).onclick = close;
+  box.onclick = (e) => { if (e.target === box) close(); };
+  // lo que ya está igual en Keep se da por pasado a Keep (para no volver a mandarlo)
+  const marcarEnviados = () => iguales.forEach((o) => { if (o.x && !o.x.enviado) { o.x.enviado = true; o.x.mod = nowISO(); } });
+  if (nada) { marcarEnviados(); Shared.touch(); return; }
+  $('#kok', box).onclick = () => {
+    const si = (g, i) => $(`[data-g="${g}"][data-i="${i}"]`, box)?.checked;
+    const antes = new Map(), nuevosIds = [];
+    const guarda = (x) => { if (!antes.has(x.id)) antes.set(x.id, { hecho: x.hecho, enviado: x.enviado, _del: x._del }); };
+    const crea = (texto, hecho) => { const id = uid(); nuevosIds.push(id); Shared.data.compra.push({ id, texto: cap(texto), seccion: seccionDe(texto), hecho, enviado: true, origen: 'Keep', mod: nowISO() }); };
+    let n = 0, c = 0, f = 0;
+    iguales.forEach((o) => o.x && guarda(o.x)); marcarEnviados();
+    nuevos.forEach((o, i) => { if (si('n', i)) { crea(o.it.texto, false); n++; } });
+    comprados.forEach((o, i) => { if (!si('c', i)) return; if (o.x) { guarda(o.x); o.x.hecho = true; o.x.enviado = true; o.x.mod = nowISO(); } else crea(o.it.texto, true); c++; });
+    fuera.forEach((x, i) => { if (si('f', i)) { guarda(x); x._del = true; x.mod = nowISO(); f++; } });
+    Shared.touch(); close(); App.render(true);
+    const partes = [n && `${n} ${n === 1 ? 'nuevo' : 'nuevos'}`, c && `${c} ${c === 1 ? 'comprado' : 'comprados'}`, f && `${f} ${f === 1 ? 'quitado' : 'quitados'}`].filter(Boolean);
+    toast(`📝 De Keep: ${listaNombres(partes) || 'sin cambios'}${c ? '. Lo comprado puedes pasarlo al inventario.' : ''}`, { label: 'Deshacer', fn: () => {
+      for (const x of Shared.data.compra) {
+        if (nuevosIds.includes(x.id)) { x._del = true; x.mod = nowISO(); }
+        else if (antes.has(x.id)) { Object.assign(x, antes.get(x.id)); x.mod = nowISO(); }
+      }
+      Shared.touch(); App.render(true);
+    } }, 9000);
+  };
+}
+// Cómo traer los cambios de Keep (y pegar la lista si el móvil no deja enviarla)
+function keepTraerSheet() {
+  const nota = Shared.cfg().keepNota || 'compra casa';
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheet-card stack">
+    <h3 style="margin:0">↩️ Traer los cambios de Keep</h3>
+    <ol class="small" style="margin:0;padding-left:20px"><li>En Keep, abre la nota «${esc(nota)}».</li><li>Toca <b>⋮</b> → <b>Enviar</b> y elige <b>Recetario</b>.</li></ol>
+    <p class="muted small" style="margin:0">La app añade lo nuevo, da por comprado lo que esté marcado y te pregunta por lo que ya no esté.</p>
+    <p class="small" style="margin:0">Si Recetario no sale al enviar, elige <b>Copiar</b> y luego:</p>
+    <button class="btn secondary" id="kpaste">📋 Pegar la lista copiada</button>
+    <textarea id="ktxt" rows="3" placeholder="O pega aquí la lista de Keep"></textarea>
+    <div class="row"><button class="btn secondary" id="kx2">Cerrar</button><button class="btn grow" id="kleer">Leer la lista</button></div></div>`;
+  document.body.appendChild(box);
+  const close = () => box.remove();
+  const leer = (t) => { if (!leerListaKeep(t).length) { toast('No veo ninguna lista en lo pegado', null, 5000); return; } close(); keepImportSheet(t); };
+  $('#kx2', box).onclick = close;
+  box.onclick = (e) => { if (e.target === box) close(); };
+  $('#kleer', box).onclick = () => leer($('#ktxt', box).value);
+  $('#kpaste', box).onclick = async () => { let t = ''; try { t = await navigator.clipboard.readText(); } catch {} if (t) leer(t); else { toast('Mantén pulsado el recuadro y toca Pegar', null, 5000); $('#ktxt', box).focus(); } };
+}
 // Selección de varios artículos de la lista (solo en este móvil; se apaga al salir de la pantalla)
 const ShopSel = { on: false, ids: new Set() };
 function viewShopping(v) {
@@ -1315,6 +1403,7 @@ function viewShopping(v) {
       <button class="btn btn-big" id="keep">📝 Pasar a Google Keep («${esc(c.keepNota)}»)</button>
       <div class="row"><button class="btn secondary grow" id="keepnew">Compartir como nota nueva</button>${Gemini.key() ? `<button class="btn secondary grow" id="fmt">✨ Ajustar a ${esc(c.principal)}</button>` : ''}</div>
     </div>` : ''}
+    ${S.on ? '' : '<button class="btn secondary" id="keepback" style="width:100%;margin-top:10px">↩️ Traer los cambios de Keep</button>'}
     ${env.length ? `<details class="card" style="margin-top:14px" ${S.on ? 'open' : ''}><summary><b>Enviado a Keep (${env.length})</b></summary><ul class="${ul}" style="box-shadow:none">${env.map(row).join('')}</ul>
       ${S.on ? '' : '<div class="row" style="margin-top:8px"><button class="btn small secondary" id="bought">🧺 Ya lo he comprado: al inventario</button><button class="btn small secondary" id="clearenv">Vaciar</button></div>'}</details>` : ''}
     ${done.length ? `<div class="section-title">Comprado (${done.length})</div><ul class="${ul}">${done.map(row).join('')}</ul>
@@ -1344,6 +1433,9 @@ function viewShopping(v) {
   $$('[data-rm]', v).forEach((b) => b.onclick = () => { Shared.remove('compra', b.dataset.rm); App.render(true); });
   $('#keep', v) && ($('#keep', v).onclick = () => Keep.send(pend));
   $('#keepnew', v) && ($('#keepnew', v).onclick = () => Keep.shareNew(pend));
+  $('#keepback', v) && ($('#keepback', v).onclick = () => keepTraerSheet());
+  // han enviado una lista a la app (desde Keep: ⋮ → Enviar → Recetario)
+  if (App.sharedLista) { const t = App.sharedLista; App.sharedLista = null; setTimeout(() => keepImportSheet(t), 50); }
   $('#fmt', v) && ($('#fmt', v).onclick = async () => {
     const b = $('#fmt', v); b.disabled = true; b.textContent = 'Ajustando…';
     try {

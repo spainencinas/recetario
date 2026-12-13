@@ -7,7 +7,7 @@
    - Importar recetas desde una web, por voz o pegando texto (Gemini)
    ===================================================================== */
 
-const APP_VERSION = '2.9.0';
+const APP_VERSION = '2.10.0';
 const CLIENT_ID = '365d3c3b-c1a4-4926-888e-d4236584ea81';
 const AUTHORITY = 'https://login.microsoftonline.com/consumers/oauth2/v2.0';
 const SCOPES = 'Files.ReadWrite.All User.Read offline_access';
@@ -126,7 +126,10 @@ function normalizeRecipe(r) {
     const tm = p.thermomix && (p.thermomix.temperatura || p.thermomix.velocidad || p.thermomix.inverso)
       ? { temperatura: String(p.thermomix.temperatura || ''), velocidad: String(p.thermomix.velocidad || ''), inverso: !!p.thermomix.inverso }
       : null;
-    out.pasos.push({ texto: (p.texto || '').trim(), segundos: Math.round(parseNum(p.segundos) || 0), thermomix: tm });
+    const seg = Math.round(parseNum(p.segundos) || 0);
+    // avisos durante el tiempo del paso (darle la vuelta a mitad…): { en: segundos desde que empieza, texto }
+    const avisos = seg && Array.isArray(p.avisos) ? p.avisos.map((a) => ({ en: Math.round(parseNum(a?.en) || 0), texto: String(a?.texto || '').trim().slice(0, 80) })).filter((a) => a.texto && a.en > 0 && a.en < seg).slice(0, 8) : [];
+    out.pasos.push({ texto: (p.texto || '').trim(), segundos: seg, thermomix: tm, ...(avisos.length ? { avisos } : {}) });
   });
   // conservar marcas internas de sincronización
   for (const k of ['_sync', '_remoteMod', '_deleted']) if (r[k] !== undefined) out[k] = r[k];
@@ -666,7 +669,8 @@ Devuelve SOLO un objeto JSON válido (sin texto adicional ni bloques de código)
  ],
  "pasos": [
    {"texto": "Añade {{i1}} y {{i2}} a la sartén y pon a calentar.", "segundos": 0, "thermomix": null},
-   {"texto": "Tritura.", "segundos": 30, "thermomix": {"temperatura": "", "velocidad": "5", "inverso": false}}
+   {"texto": "Tritura.", "segundos": 30, "thermomix": {"temperatura": "", "velocidad": "5", "inverso": false}},
+   {"texto": "Hornea 40 minutos dándole la vuelta a mitad.", "segundos": 2400, "thermomix": null, "avisos": [{"en": 1200, "texto": "Dale la vuelta"}]}
  ],
  "notas": "consejos, variantes o conservación"
 }
@@ -675,6 +679,7 @@ Reglas:
 - "escalar": false solo para cosas que no deben multiplicarse (sal al gusto, una hoja de laurel decorativa…).
 - Cada paso debe ser una instrucción concreta y corta que diga qué echar y qué hacer en ese momento. Cuando un paso use un ingrediente, escríbelo como {{id}} dentro del texto (se sustituirá por la cantidad calculada). Cada ingrediente debe aparecer en al menos un paso.
 - "segundos": duración del paso si hay cocción, reposo, horneado, batido, etc. (hora y media = 5400). 0 si no hay tiempo.
+- "avisos": si durante ese tiempo hay que hacer algo (darle la vuelta a mitad, remover cada 10 minutos, añadir algo a los 5 minutos, quitar el papel los últimos 10 minutos…), pon cada momento con "en" = segundos desde que empieza el paso y "texto" = la orden corta («Dale la vuelta», «Remueve», «Añade los guisantes»). Si no hay nada, no pongas "avisos".
 - "thermomix": solo si el paso es en Thermomix o robot de cocina; temperatura como "100°C" o "Varoma", velocidad como "1", "5", "Cuchara" o "Turbo"; "inverso": true si es giro a la izquierda. Si no, null.
 - Separa los reposos, enfriados o marinados en pasos propios con sus segundos.
 - No inventes datos que contradigan la fuente; si falta algo razonable, pon un valor prudente.`;
@@ -833,8 +838,8 @@ const Timers = {
   start(seconds, label, extra = {}) {
     Alarm.unlock();
     askNotify();
-    const t = { id: uid(), label, dur: seconds, end: Date.now() + seconds * 1000, paused: false, remaining: seconds, done: false, ...extra };
-    this.list.push(t); this.save(); this.render(); WakeLock.update();
+    const t = { id: uid(), label, dur: seconds, end: Date.now() + seconds * 1000, paused: false, remaining: seconds, done: false, ...extra, avisos: (extra.avisos || []).map((a) => ({ at: a.at, texto: a.texto, hecho: false })) };
+    this.list.push(t); this.save(); this.render(); WakeLock.update(); Fondo.preparar(); Fondo.actualizar();
     return t;
   },
   find(rid, step, tanda = 0) { return this.list.find((t) => t.rid === rid && t.step === step && (t.tanda || 0) === tanda); },
@@ -842,21 +847,30 @@ const Timers = {
     const t = this.list.find((x) => x.id === id); if (!t || t.done) return;
     if (t.paused) { t.end = Date.now() + t.remaining * 1000; t.paused = false; }
     else { t.remaining = this.left(t); t.paused = true; }
-    this.save(); this.render();
+    this.save(); this.render(); Fondo.actualizar();
   },
   add(id, sec) {
     const t = this.list.find((x) => x.id === id); if (!t) return;
     if (t.done) { t.done = false; t.paused = false; t.end = Date.now() + sec * 1000; }
     else if (t.paused) t.remaining += sec; else t.end += sec * 1000;
-    t.dur += sec; this.save(); this.render();
+    t.dur += sec; this.save(); this.render(); Fondo.actualizar();
   },
-  remove(id) { this.list = this.list.filter((x) => x.id !== id); this.save(); this.render(); WakeLock.update(); },
+  remove(id) { this.list = this.list.filter((x) => x.id !== id); this.save(); this.render(); WakeLock.update(); Fondo.actualizar(); },
   tick() {
     let fired = [];
     for (const t of this.list) {
       if (!t.done && !t.paused && this.left(t) <= 0) { t.done = true; fired.push(t); }
     }
+    // avisos durante el tiempo (darle la vuelta a mitad…): no paran el temporizador
+    const avisar = [];
+    for (const t of this.list) {
+      if (t.done || t.paused || !t.avisos?.length) continue;
+      const pasado = t.dur - this.left(t);
+      for (const a of t.avisos) if (!a.hecho && pasado >= a.at) { a.hecho = true; avisar.push([t, a]); }
+    }
+    if (avisar.length) { this.save(); avisar.forEach(([t, a]) => Alarm.aviso(t, a)); }
     if (fired.length) { this.save(); Alarm.fire(fired); }
+    if (document.hidden) Fondo.meta();
     // actualizar relojes visibles
     $$('[data-clock]').forEach((el) => {
       const t = this.list.find((x) => x.id === el.dataset.clock);
@@ -909,12 +923,25 @@ const Alarm = {
     clearInterval(this.loop);
     const ring = () => { this.beep(); try { navigator.vibrate?.([400, 200, 400]); } catch {} };
     ring(); this.loop = setInterval(ring, 1400);
-    notify('⏰ ¡Tiempo!', names.join(' · '));
+    Fondo.sonar('alarma');
+    notify('⏰ ¡Tiempo!', names.join(' · '), { actions: [{ action: 'parar', title: '⏹ Parar' }] });
+  },
+  // aviso a mitad de tiempo: suena un poco, se dice en voz alta y sale en las notificaciones
+  aviso(t, a) {
+    this.unlock();
+    const n = Timers.left(t);
+    if (document.hidden) Fondo.sonar('aviso');
+    else { this.beep(); setTimeout(() => this.beep(), 900); try { navigator.vibrate?.([300, 150, 300]); } catch {} }
+    notify(`🔔 ${a.texto}`, `${t.label}${t.sub ? ' · ' + t.sub : ''} · quedan ${fmtTime(n)}`, { tag: 'aviso-' + t.id, requireInteraction: false });
+    toast(`🔔 ${a.texto} · ${t.label}`, null, 9000);
+    if (!document.hidden && typeof Habla !== 'undefined' && Habla.on()) Habla.decir(a.texto);
+    App.refresh(true);
   },
   stop() {
     clearInterval(this.loop); this.loop = null;
     try { navigator.vibrate?.(0); } catch {}
     $('#alarm').hidden = true;
+    Fondo.parar();
     const ids = new Set(this.active.map((t) => t.id));
     this.active = [];
     Timers.list = Timers.list.filter((t) => !(ids.has(t.id) && t.done));
@@ -922,14 +949,150 @@ const Alarm = {
   },
 };
 
+/* ---------------- Avisos durante un temporizador: «dale la vuelta a mitad», «a los 10 minutos añade…» ---------------- */
+const NUM_TXT = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, doce: 12, quince: 15, veinte: 20, veinticinco: 25, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, noventa: 90, media: 0.5 };
+const N_RE = '(\\d+(?:[.,]\\d+)?|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|doce|quince|veinte|veinticinco|treinta|cuarenta|cincuenta|sesenta|noventa|media)';
+const U_RE = '(segundos?|seg|minutos?|min|horas?|h)';
+const segDe = (n, u) => { const x = NUM_TXT[n] ?? parseFloat(String(n).replace(',', '.')); return x > 0 ? (/^h/.test(u) ? x * 3600 : /^seg/.test(u) ? x : x * 60) : 0; };
+// minúsculas y sin tildes, letra a letra (para poder recortar luego el texto original en las mismas posiciones)
+const plano = (t) => { let o = ''; for (const ch of t) { const b = ch.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase(); o += b.length === ch.length ? b : ch; } return o; };
+const ANCLAS = [
+  [/\b(a|hacia|pasad[ao]s?|en)\s+(la\s+)?mitad\b|\ba media coccion\b|\bmitad del? (tiempo|coccion|horneado|asado)\b/, (m, T) => [T / 2]],
+  [/\ba la media hora\b/, () => [1800]], [/\ba la hora\b/, () => [3600]],
+  [new RegExp(`\\b(a los|a las|pasad[oa]s|tras|despues de|al cabo de|transcurrid[oa]s)\\s+${N_RE}\\s*${U_RE}\\b`), (m) => [segDe(m[2], m[3])]],
+  [new RegExp(`\\b(los|las)\\s+ultim[oa]s\\s+${N_RE}\\s*${U_RE}\\b`), (m, T) => [T - segDe(m[2], m[3])]],
+  [new RegExp(`\\b${N_RE}\\s*${U_RE}\\s+antes de (terminar|acabar|sacar|retirar|el final|que termine)\\b`), (m, T) => [T - segDe(m[1], m[2])]],
+  [new RegExp(`\\bcada\\s+${N_RE}\\s*${U_RE}\\b`), (m, T) => { const n = segDe(m[1], m[2]); return n >= 30 ? Array.from({ length: 8 }, (_, k) => n * (k + 1)).filter((x) => x < T) : []; }],
+  [/\bde vez en cuando\b|\bde cuando en cuando\b|\bfrecuentemente\b|\ba menudo\b/, (m, T) => { const n = Math.min(600, Math.max(120, Math.round(T / 4 / 60) * 60)); return Array.from({ length: 8 }, (_, k) => n * (k + 1)).filter((x) => x < T); }],
+];
+const ACCIONES = [
+  [/\b(dandoles|darles|dales|voltealos|voltealas)\b/, () => 'Dales la vuelta'],
+  [/\b(dandole|darle|dale|dar la vuelta|da la vuelta|dando la vuelta|volteando|voltear|voltea|voltealo|voltearlo|girandolo|giralo)\b/, () => 'Dale la vuelta'],
+  [/\b(agita|agitar|agitando|sacude|sacudir|sacudiendo|mueve|mover|moviendo|menea|menear|meneando)\b/, (orig) => (/cesta/i.test(orig) ? 'Agita la cesta' : /sart[eé]n/i.test(orig) ? 'Mueve la sartén' : 'Remueve')],
+  [/\b(gira|girar|girando|rota|rotar|rotando)\b.{0,15}\b(bandeja|fuente|molde|placa)\b/, () => 'Gira la bandeja'],
+  [/\b(remueve|remover|removiendo|revuelve|revolver|removerlo|removerla)\b/, () => 'Remueve'],
+  [/\b(riega|regar|regando|reg\w*lo|rocia|rociar|rociando|roci\w*lo|bana\w* con)\b/, () => 'Riégalo con su jugo'],
+  [/\b(anade|anadir|anadiendo|anadele|agrega|agregar|incorpora|incorporar|echa|echar|echale)\b/, (orig, fin) => { const r = limpiaOrden(orig.slice(fin)); return r ? 'Añade ' + r : 'Añade lo que dice el paso'; }],
+  [/\b(quita|quitar|retira|retirar|destapa|destapar|tapa|tapar|baja|bajar|sube|subir|comprueba|pincha|prueba)\b/, (orig, fin, ini) => cap(limpiaOrden(orig.slice(ini))) || 'Mira cómo va'],
+];
+function limpiaOrden(t) {
+  const x = (' ' + t + ' ').split(''), p = plano(x.join(''));
+  for (const [re] of ANCLAS) { // sin «a mitad», «a los 10 minutos», «los últimos 10 minutos»…
+    const g = new RegExp(re.source, 'g');
+    for (let m = g.exec(p); m; m = g.exec(p)) { for (let i = m.index; i < m.index + m[0].length; i++) x[i] = ' '; if (!m[0].length) g.lastIndex++; }
+  }
+  return x.join('').replace(/\s+/g, ' ').replace(/^[\s,;:y]+|[\s,;:.]+$/g, '').replace(/\s+(y|e)$/i, '').slice(0, 60).trim();
+}
+function avisosDePaso(texto, total) {
+  if (!texto || !(total > 60)) return [];
+  const orig = String(texto).replace(/\s+/g, ' ');
+  const trozos = orig.split(/(?<=[.;,:])\s+|\s+y\s+(?=(?:a|al|pasad|tras|cada|de vez|los ultim|las ultim)\b)/i).filter(Boolean);
+  const accion = (t) => { const p = plano(t); for (const [re, f] of ACCIONES) { const m = p.match(re); if (m) return f(t, m.index + m[0].length, m.index); } return null; };
+  const out = [];
+  trozos.forEach((t, i) => {
+    const p = plano(t);
+    for (const [re, f] of ANCLAS) {
+      const m = p.match(re);
+      if (!m) continue;
+      const orden = accion(t) || accion(trozos[i + 1] || '') || accion(trozos[i - 1] || '') || 'Mira cómo va: ' + limpiaOrden(t).slice(0, 40);
+      for (const at of f(m, total)) if (at >= 30 && at <= total - 15) out.push({ at: Math.round(at), texto: orden });
+      break;
+    }
+  });
+  const vistos = new Set();
+  return out.sort((a, b) => a.at - b.at).filter((a) => !vistos.has(a.at) && vistos.add(a.at)).slice(0, 8);
+}
+// Los de la receta (los apunta la IA al crearla) o, si no, los que se leen en el texto del paso
+function avisosDe(p, r) {
+  if (!p?.segundos) return [];
+  if (p.avisos?.length) return p.avisos.filter((a) => a.en > 0 && a.en < p.segundos).map((a) => ({ at: a.en, texto: a.texto }));
+  return avisosDePaso(r ? stepPlain(p.texto, r) : p.texto, p.segundos);
+}
+
+/* ---------------- Que suene aunque la app esté en segundo plano ----------------
+   Android duerme las apps web en segundo plano. Mientras hay un temporizador en marcha y la app no se ve,
+   se reproduce un sonido inaudible: así Android la mantiene despierta (sale en las notificaciones),
+   el tiempo se comprueba con ese sonido y la alarma suena a su hora. */
+const Fondo = {
+  el: null, urls: {}, sonando: false, ultimo: 0, metaT: 0,
+  wav(seg, f, rate = 8000) {
+    const n = Math.round(seg * rate), dv = new DataView(new ArrayBuffer(44 + n * 2));
+    const w = (o, t) => [...t].forEach((c, i) => dv.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, 'data'); dv.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.max(-1, Math.min(1, f(i / rate))) * 32767, true);
+    return URL.createObjectURL(new Blob([dv.buffer], { type: 'audio/wav' }));
+  },
+  url(tipo) {
+    if (this.urls[tipo]) return this.urls[tipo];
+    const tono = (t, hz) => Math.sin(2 * Math.PI * hz * t) + 0.25 * Math.sin(6 * Math.PI * hz * t);
+    const env = (t, a, d) => (t < a || t > a + d ? 0 : Math.min(1, (t - a) / 0.01, (a + d - t) / 0.02));
+    const f = {
+      silencio: (t) => 0.0015 * Math.sin(2 * Math.PI * 50 * t), // no se oye, pero cuenta como sonido
+      alarma: (t) => 0.75 * tono(t, 880) * (env(t, 0, 0.18) + env(t, 0.25, 0.18) + env(t, 0.5, 0.18)),
+      aviso: (t) => 0.7 * (tono(t, 660) * (env(t, 0, 0.28) + env(t, 1, 0.28)) + tono(t, 880) * (env(t, 0.32, 0.4) + env(t, 1.32, 0.4))),
+    }[tipo];
+    return (this.urls[tipo] = this.wav({ silencio: 6, alarma: 1.4, aviso: 2 }[tipo], f));
+  },
+  audio() {
+    if (this.el) return this.el;
+    const a = (this.el = new Audio());
+    a.preload = 'auto';
+    a.addEventListener('timeupdate', () => { const now = Date.now(); if (now - this.ultimo > 240) { this.ultimo = now; Timers.tick(); } });
+    a.addEventListener('ended', () => { if (a.dataset.modo === 'aviso') { a.dataset.modo = ''; this.actualizar(); } });
+    return a;
+  },
+  poner(modo, loop) { const a = this.audio(); if (a.dataset.modo !== modo) { a.src = this.url(modo); a.loop = loop; a.dataset.modo = modo; } a.play().catch(() => {}); },
+  corriendo() { return Timers.list.some((t) => !t.done && !t.paused); },
+  // al tocar «Iniciar» (con el dedo) se prepara el sonido, para poder usarlo luego sin tocar la pantalla
+  preparar() { const a = this.audio(); if (!a.src) { a.src = this.url('silencio'); a.dataset.modo = 'silencio'; a.loop = true; } if (a.paused) a.play().then(() => { if (!document.hidden && !this.sonando) a.pause(); }).catch(() => {}); },
+  actualizar() {
+    if (this.sonando) { this.meta(); return; }
+    if (this.el?.dataset.modo === 'aviso' && !this.el.paused) return;
+    if (this.corriendo() && document.hidden) this.poner('silencio', true);
+    else if (this.el && !this.el.paused) this.el.pause();
+    this.meta();
+  },
+  sonar(tipo) {
+    if (tipo === 'alarma') { this.sonando = true; this.poner('alarma', true); }
+    else if (document.hidden && !this.sonando) this.poner('aviso', false);
+    this.meta(true);
+  },
+  parar() { this.sonando = false; this.actualizar(); },
+  meta(ya) {
+    if (!('mediaSession' in navigator) || !window.MediaMetadata) return;
+    const now = Date.now();
+    if (!ya && now - this.metaT < 1000) return;
+    this.metaT = now;
+    const vivos = Timers.list.filter((t) => !t.done).sort((a, b) => Timers.left(a) - Timers.left(b)), t = vivos[0];
+    if (!t && !this.sonando) { navigator.mediaSession.metadata = null; return; }
+    const sig = t?.avisos?.find((a) => !a.hecho);
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: this.sonando ? '⏰ ¡Tiempo!' : `⏲️ ${t.label}${t.sub ? ' · ' + t.sub : ''}`,
+      artist: this.sonando ? Alarm.active.map((x) => x.label).join(' · ') : `${t.paused ? 'En pausa' : 'Quedan ' + fmtTime(Timers.left(t))}${sig ? ` · 🔔 ${sig.texto} a los ${fmtTime(sig.at)}` : ''}`,
+      album: 'Recetario',
+      artwork: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }, { src: 'icon-512.png', sizes: '512x512', type: 'image/png' }],
+    });
+  },
+};
+if ('mediaSession' in navigator) {
+  // los botones de la notificación de Android: con la alarma sonando, la paran; si no, pausan o siguen los temporizadores
+  const pausar = () => { if (Fondo.sonando) { Alarm.stop(); return; } Timers.list.filter((t) => !t.done && !t.paused).forEach((t) => { t.pausadoFuera = true; Timers.toggle(t.id); }); };
+  const seguir = () => Timers.list.filter((t) => t.pausadoFuera).forEach((t) => { delete t.pausadoFuera; Timers.toggle(t.id); });
+  try { navigator.mediaSession.setActionHandler('pause', pausar); navigator.mediaSession.setActionHandler('stop', pausar); navigator.mediaSession.setActionHandler('play', seguir); } catch {}
+}
+document.addEventListener('visibilitychange', () => Fondo.actualizar());
+navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.tipo === 'parar-alarma') Alarm.stop(); });
+
 function askNotify() {
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
 }
-async function notify(title, body) {
+async function notify(title, body, extra = {}) {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
     const reg = await navigator.serviceWorker?.getRegistration();
-    const opts = { body, tag: 'recetario-timer', renotify: true, requireInteraction: true, vibrate: [400, 200, 400, 200, 400], icon: 'icon-192.png', badge: 'icon-192.png' };
+    const opts = { body, tag: 'recetario-timer', renotify: true, requireInteraction: true, vibrate: [400, 200, 400, 200, 400], icon: 'icon-192.png', badge: 'icon-192.png', data: { url: './#/temporizador' }, ...extra };
+    if (!reg) delete opts.actions;
     if (reg) reg.showNotification(title, opts); else new Notification(title, opts);
   } catch {}
 }
@@ -1038,6 +1201,8 @@ const App = {
   },
   handleShare() {
     const q = new URLSearchParams(location.search);
+    // una lista (de Keep: ⋮ → Enviar → Recetario) va a la lista de la compra
+    if (!q.get('url') && typeof esListaCompartida === 'function' && esListaCompartida(q.get('text'))) { history.replaceState(null, '', BASE_URL + '#/compra'); this.sharedLista = q.get('text'); return; }
     const raw = q.get('url') || q.get('text') || '';
     const m = raw.match(/https?:\/\/\S+/);
     if (m) { history.replaceState(null, '', BASE_URL + '#/nueva/url'); this.sharedUrl = m[0]; }
@@ -1368,7 +1533,9 @@ function viewEditor(v, [id]) {
     $$('.ed-step', v).forEach((row) => {
       const p = r.pasos[+row.dataset.n];
       const g = (k) => $(`[data-k="${k}"]`, row);
-      p.texto = pasoDeEditar(g('texto').value, r.ingredientes, pintados);
+      const texto = pasoDeEditar(g('texto').value, r.ingredientes, pintados);
+      if (texto !== p.texto) delete p.avisos; // si cambia el texto, los avisos se vuelven a leer de él
+      p.texto = texto;
       p.segundos = (parseNum(g('min').value) || 0) * 60 + (parseNum(g('seg').value) || 0);
       if (g('tm').checked) p.thermomix = { temperatura: g('temperatura')?.value || '', velocidad: g('velocidad')?.value || '', inverso: !!g('inverso')?.checked };
       else p.thermomix = null;
@@ -1579,6 +1746,7 @@ function viewCook(v) {
           <button class="btn small secondary" data-ttog="${tm.id}" aria-label="Pausa">${tm.paused ? ICON.play : ICON.pause}</button>
           <button class="btn small danger" data-tdel="${tm.id}" aria-label="Quitar">${ICON.x}</button>
         </div>` : `<button class="btn ok" id="tstart" style="width:100%;margin-top:6px">${ICON.play} Iniciar temporizador ${fmtDur(p.segundos)}</button>`) : ''}
+      ${(() => { const av = avisosDe(p, r); return av.length ? `<p class="small avisos-paso">🔔 Te avisaré: ${av.map((a) => `${tm?.avisos?.find((x) => x.at === a.at)?.hecho ? '✓ ' : ''}a los ${esc(fmtTime(a.at))}, ${esc(a.texto.charAt(0).toLowerCase() + a.texto.slice(1))}`).join(' · ')}</p>` : ''; })()}
       <button class="btn ghost small" id="adjust" style="margin-top:8px">✏️ Ajustar este paso</button>
       <div id="adjust-box"></div>
       ${nextP ? `<div class="next-peek">Después: <b>${esc(stepPlain(nextP.texto, r, fT).slice(0, 90))}${nextP.texto.length > 90 ? '…' : ''}</b></div>`
@@ -1625,7 +1793,7 @@ function viewCook(v) {
   });
   $('#tstart', v) && ($('#tstart', v).onclick = () => {
     const p = r.pasos[s.step];
-    Timers.start(p.segundos, r.titulo, { rid: r.id, step: s.step, tanda: t, sub: `${seq ? `Tanda ${t + 1} · ` : ''}Paso ${s.step + 1}` });
+    Timers.start(p.segundos, r.titulo, { rid: r.id, step: s.step, tanda: t, sub: `${seq ? `Tanda ${t + 1} · ` : ''}Paso ${s.step + 1}`, avisos: avisosDe(p, r) });
     App.render(true);
   });
   $$('[data-tadd]', v).forEach((b) => b.onclick = () => { Timers.add(b.dataset.tadd, 60); App.render(true); });

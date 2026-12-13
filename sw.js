@@ -1,7 +1,7 @@
 /* Service worker del Recetario.
    Para publicar una versión nueva basta con cambiar VERSION:
    los móviles verán el aviso "Hay una versión nueva" y se actualizan con un toque. */
-const VERSION = 'v2.9.0';
+const VERSION = 'v2.10.0';
 const CACHE = 'recetario-' + VERSION;
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'features.js', 'tandas.js', 'voz.js', 'ticket.js', 'googlehome.js', 'invitar.js', 'qrcode.js', 'consumo.js', 'casa.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'chef.svg', 'sc-mic.png', 'sc-inv.png', 'sc-menu.png', 'sc-cart.png'];
 
@@ -40,6 +40,11 @@ self.addEventListener('fetch', (e) => {
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
+  // «⏹ Parar» en la notificación de la alarma: se para sin abrir la app
+  if (e.action === 'parar') {
+    e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => cs.forEach((c) => c.postMessage({ tipo: 'parar-alarma' }))));
+    return;
+  }
   const url = (e.notification.data && e.notification.data.url) || './#/temporizador';
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
